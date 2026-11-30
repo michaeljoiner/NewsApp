@@ -1,0 +1,31 @@
+.DS_Store
+.build
+build
+.swiftpm
+
+# Signing and App Store Connect secrets
+*.cer
+*.certSigningRequest
+*.csr
+*.mobileprovision
+*.p12
+*.p8
+*.provisionprofile
+
+# Working art / design assets
+*.pxd
+
+# Local tooling
+.claude/
+
+# Stray desktop screenshots at repo root
+Screenshot *.png
+
+# Generated from project.yml
+NewsAppMac.xcodeproj/
+
+# Python bytecode from scripts/
+__pycache__/
+
+# Personal signing overrides (see Config/Signing.xcconfig)
+Config/Signing.local.xcconfig

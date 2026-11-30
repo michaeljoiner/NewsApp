@@ -1,0 +1,51 @@
+name: Bug report
+description: Something doesn't work the way it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Add the feed https://...
+        2. Open an article in Reader view
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: feed
+    attributes:
+      label: Feed or article URL
+      description: If the problem involves a specific feed or article, paste its public URL.
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Settings > About, or the commit hash if you built from source.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Where did you get the app?
+      options:
+        - Mac App Store
+        - Built from source
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or logs
+      description: Please remove anything personal (account names, private feed URLs) first.

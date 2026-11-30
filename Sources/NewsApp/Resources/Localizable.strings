@@ -1,0 +1,5 @@
+/* CloudKit topic-alert push templates: the server substitutes record
+   fields (topicName, headline) into these when displaying the notification,
+   so the push renders with real content even when the app isn't running. */
+"TOPIC_ALERT_TITLE" = "%@";
+"TOPIC_ALERT_BODY" = "%@";

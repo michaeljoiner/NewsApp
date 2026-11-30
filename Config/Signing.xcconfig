@@ -1,0 +1,20 @@
+// Signing and identifiers for NewsApp.
+//
+// This is the one place to set your own Apple Developer team and bundle ID.
+// Don't edit this file for personal values: copy Signing.local.xcconfig.example
+// to Signing.local.xcconfig (git-ignored) and set them there.
+//
+// Everything else derives from these two values:
+//   app:          $(NEWSAPP_BUNDLE_ID)
+//   widgets:      $(NEWSAPP_BUNDLE_ID).widgets
+//   share:        $(NEWSAPP_BUNDLE_ID).share
+//   app group:    $(DEVELOPMENT_TEAM).$(NEWSAPP_BUNDLE_ID)   (macOS team-prefixed group)
+//   CloudKit:     iCloud.$(NEWSAPP_BUNDLE_ID)
+
+DEVELOPMENT_TEAM =
+NEWSAPP_BUNDLE_ID = com.example.newsapp
+
+NEWSAPP_APP_GROUP_ID = $(DEVELOPMENT_TEAM).$(NEWSAPP_BUNDLE_ID)
+NEWSAPP_CLOUDKIT_CONTAINER = iCloud.$(NEWSAPP_BUNDLE_ID)
+
+#include? "Signing.local.xcconfig"
