@@ -193,6 +193,36 @@ final class UIStateStoreTests: XCTestCase {
         XCTAssertEqual(store.filteredSortedArticles().count, 4)
     }
 
+    // MARK: - Pending search
+
+    /// Opening the newspaper right after typing used to leave the first query
+    /// pending; it then committed and closed the newspaper.
+    func testClearingSearchDropsAQueryThatWasNeverCommitted() async throws {
+        let uiState = UIStateStore()
+        uiState.scheduleSearch("q", after: .milliseconds(20))
+        XCTAssertEqual(uiState.searchText, "")
+        uiState.clearSearch()
+        XCTAssertEqual(uiState.searchClearSeq, 1, "The field must be told to drop its draft")
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(uiState.searchText, "")
+    }
+
+    func testOnlyTheLastScheduledSearchCommits() async throws {
+        let uiState = UIStateStore()
+        var committed: [String] = []
+        let subscription = uiState.$searchText.dropFirst().sink { committed.append($0) }
+        defer { subscription.cancel() }
+        uiState.scheduleSearch("q", after: .milliseconds(20))
+        uiState.scheduleSearch("qu", after: .milliseconds(20))
+        for _ in 0..<100 where committed.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(committed, ["qu"])
+
+        uiState.clearSearch()
+        XCTAssertEqual(uiState.searchText, "")
+        uiState.clearSearch()
+        XCTAssertEqual(uiState.searchClearSeq, 1, "Nothing left to clear, nothing to publish")
+    }
+
     // MARK: - Refresh progress semantics
 
     // These two exercised UIStateStore before the counters moved to their

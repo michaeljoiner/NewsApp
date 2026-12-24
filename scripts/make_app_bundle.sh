@@ -84,6 +84,9 @@ NATIVE_DERIVED_DATA="${NATIVE_DERIVED_DATA:-$ROOT_DIR/build/NativeDerivedData}"
 native_args=(-project "$ROOT_DIR/NewsAppMac.xcodeproj" -scheme NewsApp
   -configuration "$XCODE_BUILD_CONFIG" -destination 'generic/platform=macOS'
   -derivedDataPath "$NATIVE_DERIVED_DATA" CODE_SIGNING_ALLOWED=NO
+  # Debug builds otherwise put the app's code in "News App.debug.dylib", which
+  # is not copied below, and the bundle dies in dyld at launch.
+  ENABLE_DEBUG_DYLIB=NO
   "NEWSAPP_BUNDLE_ID=$BUNDLE_IDENTIFIER" "DEVELOPMENT_TEAM=$TEAM_ID"
   "NEWSAPP_APP_GROUP_ID=$APP_GROUP_ID" "MARKETING_VERSION=$APP_VERSION"
   "CURRENT_PROJECT_VERSION=$BUILD_NUMBER")

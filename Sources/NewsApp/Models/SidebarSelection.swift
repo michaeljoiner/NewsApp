@@ -20,6 +20,12 @@ enum SidebarSelection: Hashable {
     case radioFavorites
     case radioUserStations
 
+    /// What a sidebar selection covers for a bulk action. No selection shows
+    /// All Feeds, so it acts on All Feeds.
+    @MainActor static func bulkActionScope(for selection: SidebarSelection?) -> SidebarSelection {
+        selection ?? .list(FeedStore.allFeedsID)
+    }
+
     var listID: UUID? {
         if case .list(let id) = self { return id }
         return nil

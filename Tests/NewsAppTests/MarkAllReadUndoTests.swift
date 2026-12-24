@@ -20,6 +20,21 @@ final class MarkAllReadUndoTests: XCTestCase {
         return (store, persistence)
     }
 
+    func testNoSidebarSelectionMarksAllFeeds() {
+        let (store, _) = makeStore()
+        let feed = Feed(name: "Local", feedURL: URL(string: "https://example.com/rss.xml")!)
+        store.feeds = [feed]
+        store.articlesByFeed = [feed.id: (0..<30).map {
+            Article(feedID: feed.id, externalID: "\($0)", title: "Story \($0)")
+        }]
+
+        let scope = SidebarSelection.bulkActionScope(for: nil)
+        XCTAssertEqual(scope, .list(FeedStore.allFeedsID))
+        XCTAssertEqual(SidebarSelection.bulkActionScope(for: .feed(feed.id)), .feed(feed.id))
+        XCTAssertEqual(store.markAllAsReadCount(for: scope), store.markAllAsReadCount(for: nil))
+        XCTAssertEqual(store.markAllAsRead(for: scope).count, 30)
+    }
+
     func testUndoUsesCurrentRecordsAndRestoresOnlyTheCapturedIDs() {
         let (store, _) = makeStore()
         let feed = Feed(name: "Local", feedURL: URL(string: "https://example.com/rss.xml")!)

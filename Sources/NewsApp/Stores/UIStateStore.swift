@@ -31,6 +31,32 @@ final class UIStateStore: ObservableObject {
     /// Read by the article and radio lists; never by the sidebar.
     @Published var searchText: String = ""
 
+    /// Bumped by `clearSearch()` so the toolbar field also drops a draft that
+    /// was never committed, which a `searchText` change can't tell it about.
+    @Published private(set) var searchClearSeq = 0
+    private var pendingSearch: Task<Void, Never>?
+
+    /// Commits `query` after a pause in typing, replacing any query still
+    /// waiting. Each commit re-filters the whole article set.
+    func scheduleSearch(_ query: String, after delay: Duration = .milliseconds(250)) {
+        pendingSearch?.cancel()
+        pendingSearch = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingSearch = nil
+            self.searchText = query
+        }
+    }
+
+    /// Clears the query, including one still waiting to be committed.
+    func clearSearch() {
+        guard pendingSearch != nil || !searchText.isEmpty else { return }
+        pendingSearch?.cancel()
+        pendingSearch = nil
+        searchText = ""
+        searchClearSeq += 1
+    }
+
     /// A keyboard-driven request to keep the selection (and one neighbor in
     /// the travel direction) on screen. Only keyboard navigation publishes
     /// this; a mouse click already targets a visible row, so clicks

@@ -537,7 +537,9 @@ struct MainSplitView: View {
     }
 
     private func requestMarkAllAsRead() {
-        let scope = feedStore.selectedSidebarItem
+        // Never nil: the confirmation dialog is shown by a non-nil pending
+        // scope, so a nil one would drop the request silently.
+        let scope = SidebarSelection.bulkActionScope(for: feedStore.selectedSidebarItem)
         // Count what will actually be marked (hidden duplicates included).
         let count = feedStore.markAllAsReadCount(for: scope)
         guard count > 0 else { return }
@@ -575,7 +577,7 @@ struct MainSplitView: View {
 
     private var mainToolbarTrailingContent: some View {
         HStack(spacing: 8) {
-            HeaderSearchField(text: $uiState.searchText)
+            HeaderSearchField(uiState: uiState)
 
             SettingsLink {
                 Label("Settings", systemImage: "gearshape")
@@ -804,6 +806,15 @@ struct MainSplitView: View {
         return true
     }
 
+    /// Sends a paging key to the overlay on top. Left alone, these keys reach
+    /// the hidden sidebar's table and scroll that instead.
+    private static func postPagingKey(_ keyCode: UInt16, to name: Notification.Name) {
+        let direction = keyCode == 121 || keyCode == 119 ? 1 : -1
+        let unit = keyCode == 121 || keyCode == 116 ? "page" : "document"
+        NotificationCenter.default.post(name: name, object: nil,
+                                        userInfo: ["direction": direction, "unit": unit])
+    }
+
     private func handleKeyboardEvent(_ event: NSEvent) -> Bool {
         if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             return false
@@ -881,6 +892,9 @@ struct MainSplitView: View {
                 // while the reader is up, and the hidden table views must not
                 // see the event.
                 return true
+            case 121, 116, 119, 115: // page down, page up, end, home
+                Self.postPagingKey(event.keyCode, to: .scrollReader)
+                return true
             case 49: // space pages the article; shift-space pages back
                 NotificationCenter.default.post(name: .scrollReader, object: nil,
                     userInfo: ["direction": event.modifierFlags.contains(.shift) ? -1 : 1, "unit": "page"])
@@ -923,6 +937,9 @@ struct MainSplitView: View {
                 NotificationCenter.default.post(name: .scrollNewspaper, object: nil, userInfo: ["direction": 1])
                 return true
             case 123, 124: // left/right — consumed so they never traverse sources
+                return true
+            case 121, 116, 119, 115: // page down, page up, end, home
+                Self.postPagingKey(event.keyCode, to: .scrollNewspaper)
                 return true
             case 49: // space pages through the edition; shift-space pages back
                 let direction = event.modifierFlags.contains(.shift) ? -1 : 1
@@ -1049,10 +1066,11 @@ struct MainSplitView: View {
 
     /// Opening a newspaper/TV overlay by hand while a query is active would
     /// leave a dead search field, so clear the query (and the restore target).
+    /// A query still waiting to be committed counts: it would close the overlay.
     private func clearSearchForManualOverlay(_ isShowing: Bool) {
-        guard isShowing, !uiState.searchText.isEmpty else { return }
+        guard isShowing else { return }
         preSearchOverlay = nil
-        uiState.searchText = ""
+        uiState.clearSearch()
     }
 
     // Overlay views rendered outside NavigationStack
@@ -1293,7 +1311,7 @@ struct MainSplitView: View {
             showingNewspaper = false
             switch route {
             case .surface(let surface):
-                uiState.searchText = ""
+                uiState.clearSearch()
                 showingNewspaper = surface == .today
                 if surface == .search {
                     NotificationCenter.default.post(name: .newsAppFocusSearch, object: nil)
@@ -1303,18 +1321,18 @@ struct MainSplitView: View {
                     routeError = "This story is no longer in your library. Refresh your feeds and try again."
                     return
                 }
-                uiState.searchText = ""
+                uiState.clearSearch()
                 feedStore.selectedSidebarItem = .list(FeedStore.allFeedsID)
                 uiState.selectedArticleID = id
             case .feedURL(let url):
-                uiState.searchText = ""
+                uiState.clearSearch()
                 if let feed = feedStore.feeds.first(where: { $0.feedURL == url }) {
                     feedStore.selectedSidebarItem = .feed(feed.id)
                 } else { feedStore.selectedSidebarItem = .list(FeedStore.allFeedsID) }
                 uiState.selectedArticleID = nil
             case .feed(let id):
                 guard feedStore.feed(withID: id) != nil else { return }
-                uiState.searchText = ""
+                uiState.clearSearch()
                 feedStore.selectedSidebarItem = .feed(id)
                 uiState.selectedArticleID = nil
             case .topic(let id):
@@ -1322,7 +1340,7 @@ struct MainSplitView: View {
                     routeError = "This topic is no longer in your library."
                     return
                 }
-                uiState.searchText = ""
+                uiState.clearSearch()
                 feedStore.selectedSidebarItem = feedStore.topic(for: id) != nil ? .topic(id) : .list(FeedStore.allFeedsID)
                 uiState.selectedArticleID = nil
             case .save(let url, let title):
@@ -2508,10 +2526,9 @@ private struct RefreshProgressChip: View {
 // MARK: - Header Search Field
 
 private struct HeaderSearchField: View {
-    @Binding var text: String
+    @ObservedObject var uiState: UIStateStore
     @FocusState private var focused: Bool
     @State private var draft: String = ""
-    @State private var debounceTask: Task<Void, Never>?
 
     var body: some View {
         HStack(spacing: 5) {
@@ -2523,29 +2540,26 @@ private struct HeaderSearchField: View {
                 .onReceive(NotificationCenter.default.publisher(for: .newsAppFocusSearch)) { _ in focused = true }
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
-                .onAppear { draft = text }
+                .onAppear { draft = uiState.searchText }
                 .onChange(of: draft) { _, newValue in
                     // Debounce so each keystroke doesn't re-filter the whole
                     // article set; large libraries make that visibly laggy.
-                    debounceTask?.cancel()
                     if newValue.isEmpty {
-                        text = ""
-                        return
-                    }
-                    debounceTask = Task {
-                        try? await Task.sleep(nanoseconds: 250_000_000)
-                        guard !Task.isCancelled else { return }
-                        text = newValue
+                        uiState.clearSearch()
+                    } else {
+                        uiState.scheduleSearch(newValue)
                     }
                 }
-                .onChange(of: text) { _, newValue in
+                .onChange(of: uiState.searchText) { _, newValue in
                     if newValue != draft { draft = newValue }
+                }
+                .onChange(of: uiState.searchClearSeq) { _, _ in
+                    draft = ""
                 }
             if !draft.isEmpty {
                 Button {
-                    debounceTask?.cancel()
                     draft = ""
-                    text = ""
+                    uiState.clearSearch()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 10))

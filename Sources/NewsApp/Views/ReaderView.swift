@@ -48,13 +48,11 @@ struct ReaderView: View {
     /// reset on article change — the ID comparison scopes it per article,
     /// and clearing it would re-arm the re-mark.
     @State private var autoMarkedReadArticleID: UUID?
-    @State private var dwellStartedAt: Date?
-    @State private var dwellArticleID: UUID?
+    @State private var dwell = ReaderDwellTimer()
     @State private var readerViewVisible = false
-    /// The full-story pipeline is running for the article on screen.
-    @State private var pipelineRunning = false
-    /// Why the last pipeline run ended short, for the terminal status line.
-    @State private var pipelineOutcome: FullExtractionOutcome?
+    /// The full-story pipeline for the article on screen: whether it is
+    /// running, and why the last run ended short (the terminal status line).
+    @State private var pipeline = ReaderPipelineRun()
     /// Bumped by Try Again to rerun the pipeline.
     @State private var pipelineAttempt = 0
 
@@ -150,7 +148,6 @@ struct ReaderView: View {
                                 },
                                 onRetry: {
                                     feedStore.resetFullExtraction(for: article.id)
-                                    pipelineOutcome = nil
                                     pipelineAttempt += 1
                                 },
                                 onOpenOriginal: { setModeOverride(.web) }
@@ -224,14 +221,17 @@ struct ReaderView: View {
                 Task { await refreshLoadedContent(for: article) }
             }
             .onChange(of: article.id) { _, _ in
-                flushReaderDwell()
                 setModeOverride(nil)
+                // Ends the previous story's dwell and starts this one's. When
+                // both stories have text and share a mode, nothing else
+                // changes that would start it.
+                updateReaderDwell(for: article, mode: effectiveDisplayMode(for: article, override: nil))
                 readerFallbackNotice = nil
                 pendingHeaderExpand?.cancel()
                 pendingHeaderExpand = nil
                 isHeaderCompact = false
             }
-            .onChange(of: displayMode) { _, newValue in
+            .onChange(of: currentDisplayMode) { _, newValue in
                 updateReaderDwell(for: article, mode: newValue)
             }
             .onAppear {
@@ -253,37 +253,39 @@ struct ReaderView: View {
     }
 
     private func runContentPipeline(for article: Article) async {
-        pipelineOutcome = nil
         // YouTube and Reddit articles have dedicated views — the extractor
         // scrapes their landing pages and ends up with sidebar/footer chrome
         // as the body. Skip the scrape for them.
         guard readerIsActive, effectiveDisplayMode(for: article) == .reader, article.forceWebView != true,
               !article.isYouTubeArticle, !article.isRedditArticle, !article.isPolymarketArticle else {
-            pipelineRunning = false
+            pipeline.begin(running: false)
             return
         }
         let id = article.id
         let current = feedStore.article(for: id)
-        pipelineRunning = current?.fullExtractionExhausted != true
+        let run = pipeline.begin(running: current?.fullExtractionExhausted != true)
         await feedStore.ensureFullContent(for: id)
         guard !Task.isCancelled, feedStore.article(for: id) != nil else {
-            pipelineRunning = false
+            pipeline.end(run, outcome: nil)
             return
         }
-        pipelineRunning = false
-        pipelineOutcome = feedStore.fullExtractionOutcome(for: id)
+        pipeline.end(run, outcome: feedStore.fullExtractionOutcome(for: id))
         await refreshLoadedContent(for: article)
         evaluateReaderFallback(for: article)
     }
 
     /// The document's status line for the article on screen.
     private func loadStatus(for article: Article, content: ArticleContent?) -> ReaderDocumentStatus {
-        let length = content?.contentText?.count ?? 0
-        if pipelineRunning, length < FeedStore.thinContentThreshold { return .upgrading }
-        switch pipelineOutcome {
+        // Runs on every body pass: count no further than the threshold, and
+        // only when a status depends on it.
+        var isThin: Bool {
+            (content?.contentText?.prefix(FeedStore.thinContentThreshold).count ?? 0) < FeedStore.thinContentThreshold
+        }
+        if pipeline.isRunning, isThin { return .upgrading }
+        switch pipeline.outcome {
         case .offline: return .offline
         case .unreachable: return .unreachable
-        case .summaryOnly: return length < FeedStore.thinContentThreshold ? .excerpt : .none
+        case .summaryOnly: return isThin ? .excerpt : .none
         case nil: return .none
         }
     }
@@ -293,33 +295,21 @@ struct ReaderView: View {
             && settings.personalizedTodayEnabled && article.hasContentText
             && article.forceWebView != true && !article.isYouTubeArticle
             && !article.isRedditArticle && !article.isPolymarketArticle
-        guard eligible else { flushReaderDwell(); return }
-        if dwellArticleID != article.id {
-            flushReaderDwell()
-            dwellArticleID = article.id
-        }
-        if dwellStartedAt == nil { dwellStartedAt = Date() }
+        recordDwell(dwell.update(articleID: article.id, eligible: eligible))
     }
 
     private func flushReaderDwell() {
-        guard let started = dwellStartedAt, let id = dwellArticleID else {
-            dwellStartedAt = nil
-            dwellArticleID = nil
-            return
-        }
-        dwellStartedAt = nil
-        dwellArticleID = nil
-        let seconds = Date().timeIntervalSince(started)
-        guard seconds >= 5, let article = feedStore.article(for: id) else { return }
+        recordDwell(dwell.stop())
+    }
+
+    private func recordDwell(_ finished: ReaderDwellTimer.Finished?) {
+        guard let finished, finished.seconds >= 5,
+              let article = feedStore.article(for: finished.articleID) else { return }
         ReadingEngagementStore.shared.recordRead(
             article: article,
             feed: feedStore.feed(withID: article.feedID),
-            activeSeconds: seconds
+            activeSeconds: finished.seconds
         )
-    }
-
-    private var displayMode: ReaderDisplayMode {
-        displayModeOverride ?? settings.defaultReaderMode
     }
 
     private var contentMaxWidth: CGFloat? {
@@ -353,17 +343,21 @@ struct ReaderView: View {
     }
 
     private func effectiveDisplayMode(for article: Article) -> ReaderDisplayMode {
+        effectiveDisplayMode(for: article, override: displayModeOverride)
+    }
+
+    private func effectiveDisplayMode(for article: Article, override: ReaderDisplayMode?) -> ReaderDisplayMode {
         if article.forceWebView == true {
             return .web
         }
         // Per-feed "Open Stories in Web View" replaces the app-wide default,
         // but an explicit mode picked in the header still wins for this story.
-        if displayModeOverride == nil,
+        if override == nil,
            let feed = feedStore.feeds.first(where: { $0.id == article.feedID }),
            feedStore.feedOptions(for: feed).openInWebView {
             return .web
         }
-        return displayMode
+        return override ?? settings.defaultReaderMode
     }
 
     /// Warm the lead images of the stories next/previous in the current list
@@ -429,7 +423,12 @@ struct ReaderView: View {
     /// Pull the article's stored payloads into view state. Cheap when nothing
     /// exists yet (flags short-circuit without touching the store).
     private func refreshLoadedContent(for article: Article) async {
-        guard article.hasContentHTML || article.hasContentText || article.hasReaderHTML else {
+        // A task started for the previous story may still be unwinding.
+        guard uiState.selectedArticleID == article.id else { return }
+        // The caller's copy can predate a body that was just staged; the
+        // store's copy carries the new flags before the flush publishes them.
+        let current = feedStore.article(for: article.id) ?? article
+        guard current.hasContentHTML || current.hasContentText || current.hasReaderHTML else {
             if loadedContentID != article.id {
                 loadedContent = nil
                 loadedContentID = article.id
@@ -444,7 +443,7 @@ struct ReaderView: View {
     }
 
     private func evaluateReaderFallback(for article: Article) {
-        guard loadedContentID == article.id,
+        guard uiState.selectedArticleID == article.id, loadedContentID == article.id,
               let text = loadedContent?.contentText, !text.isEmpty else { return }
         let fallbackDetected = ReaderFallbackDetector.shouldFallback(text: text)
         if fallbackDetected {
@@ -565,6 +564,7 @@ struct ReaderHeader: View {
     @Binding var modeOverride: ReaderDisplayMode?
     /// Briefly true after a copy, to flash confirmation on the Copy button.
     @State private var justCopied = false
+    @State private var readingTimeCache = ReadingTimeCache()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -808,11 +808,7 @@ struct ReaderHeader: View {
     }
 
     private var readingTime: String? {
-        let text = bodyText ?? article.summary ?? ""
-        let words = text.split { $0.isWhitespace || $0.isNewline }.count
-        guard words > 0 else { return nil }
-        let minutes = max(1, Int(round(Double(words) / 200.0)))
-        return "\(minutes) min read"
+        readingTimeCache.minutes(for: bodyText ?? article.summary ?? "").map { "\($0) min read" }
     }
 
     private var metadataItems: [AnyView] {
@@ -953,8 +949,7 @@ struct ReaderTextView: View {
     @State private var heroImageLoadTick = 0
     /// The sanitized reader document body, rebuilt off-main when the
     /// story's markup changes (see `ReaderDocument`).
-    @State private var documentBody: ReaderDocumentBody = .empty
-    @State private var documentGeneration = 0
+    @State private var document = ReaderDocumentSlot()
     /// Memoizes the expensive text derivation (sanitizing, paragraph splitting,
     /// garbled-content detection) so it runs only when the article's content
     /// actually changes — not on every `body` re-evaluation. Without this, any
@@ -981,7 +976,7 @@ struct ReaderTextView: View {
                         heroURL: article.imageURL,
                         standfirst: derived.showSummary ? derived.summaryText : nil
                     ),
-                    body: ReaderDocumentBody(html: documentBody.html, status: loadStatus),
+                    body: ReaderDocumentBody(html: document.html(for: article.id), status: loadStatus),
                     theme: ReaderDocumentTheme.current(
                         settings: settings,
                         colorScheme: colorScheme,
@@ -999,18 +994,18 @@ struct ReaderTextView: View {
         }
         .textSelection(.enabled)
         .background(readerBackground)
-        .task(id: documentTaskID(htmlContent: htmlContent)) {
+        .task(id: ReaderDocumentTaskID(article: article, content: content, html: htmlContent)) {
             guard let htmlContent, !htmlContent.isEmpty else {
-                documentBody = .empty
+                document.clear()
                 return
             }
-            documentGeneration += 1
-            let generation = documentGeneration
+            let generation = document.begin()
+            let articleID = article.id
             let link = article.link
             let hero = article.imageURL
             let title = article.title
             let byline = article.author
-            let fallback = content?.contentText ?? article.summary ?? ""
+            let fallback = ReaderDocumentTaskID.fallbackText(article: article, content: content)
             let markup = await Task.detached(priority: .userInitiated) { () -> String in
                 let cleaned = ReaderDocument.sanitizedBody(from: htmlContent, baseURL: link, heroURL: hero, title: title, byline: byline)
                 if cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1020,23 +1015,8 @@ struct ReaderTextView: View {
                 // per body instead of on every render pass.
                 return OfflineImageStore.rewritingImageSources(in: cleaned)
             }.value
-            guard generation == documentGeneration else { return }
-            documentBody = ReaderDocumentBody(html: markup, status: .none)
+            document.finish(generation, articleID: articleID, html: markup)
         }
-    }
-
-    private struct DocumentTaskID: Equatable {
-        let articleID: UUID
-        let html: String?
-        let imageURL: URL?
-        let title: String
-        let byline: String?
-        let baseURL: URL?
-    }
-
-    private func documentTaskID(htmlContent: String?) -> DocumentTaskID {
-        DocumentTaskID(articleID: article.id, html: htmlContent, imageURL: article.imageURL,
-                       title: article.title, byline: article.author, baseURL: article.link)
     }
 
     /// Stories with no markup at all (plain extracted text, or only a feed
@@ -1222,7 +1202,7 @@ struct ReaderTextView: View {
     /// in `@State`, so mutating it here doesn't trigger a SwiftUI invalidation —
     /// it's a pure per-view memo across `body` re-evaluations.
     private func derivedContent() -> DerivedContent {
-        let key = derivedKey()
+        let key = DerivedContentKey(article: article, content: content)
         if derivedCache.key == key, let value = derivedCache.value {
             return value
         }
@@ -1235,17 +1215,6 @@ struct ReaderTextView: View {
     /// A cheap O(1) fingerprint of the inputs to `buildDerived`. Uses content
     /// lengths (not the content itself) so it never re-scans the article just to
     /// decide whether to re-scan the article.
-    private func derivedKey() -> Int {
-        var hasher = Hasher()
-        hasher.combine(article.id)
-        hasher.combine(content?.readerHTML?.count ?? -1)
-        hasher.combine(content?.contentHTML?.count ?? -1)
-        hasher.combine(content?.contentText?.count ?? -1)
-        hasher.combine(article.summary?.count ?? -1)
-        hasher.combine(article.imageURL)
-        return hasher.finalize()
-    }
-
     nonisolated private static func buildDerived(article: Article, content: ArticleContent?) -> DerivedContent {
         let htmlContent = content?.readerHTML ?? content?.contentHTML
         let rawText = content?.contentText ?? article.summary ?? ""
@@ -1278,6 +1247,120 @@ struct ReaderTextView: View {
 
 /// Derived reader content, computed once per article (see `buildDerived`) and
 /// cached so `body` doesn't re-scan the article text on every re-render.
+/// Progress of the reader's full-story pipeline. Selecting another story
+/// starts a new run before the cancelled one has unwound, so a run may only
+/// report its end while it is still the current one.
+struct ReaderPipelineRun: Equatable {
+    private(set) var isRunning = false
+    private(set) var outcome: FullExtractionOutcome?
+    private var current = 0
+
+    @discardableResult
+    mutating func begin(running: Bool) -> Int {
+        current += 1
+        isRunning = running
+        outcome = nil
+        return current
+    }
+
+    mutating func end(_ run: Int, outcome: FullExtractionOutcome?) {
+        guard run == current else { return }
+        isRunning = false
+        self.outcome = outcome
+    }
+}
+
+/// Times how long one story is actively read. Moving to another story ends the
+/// first timing and starts the next in the same step.
+struct ReaderDwellTimer: Equatable {
+    struct Finished: Equatable {
+        let articleID: UUID
+        let seconds: TimeInterval
+    }
+
+    private var articleID: UUID?
+    private var startedAt: Date?
+
+    /// Returns the timing this ended, if any. An eligible story that is
+    /// already being timed keeps its start.
+    mutating func update(articleID id: UUID, eligible: Bool, now: Date = Date()) -> Finished? {
+        if eligible, articleID == id { return nil }
+        let finished = stop(now: now)
+        if eligible {
+            articleID = id
+            startedAt = now
+        }
+        return finished
+    }
+
+    mutating func stop(now: Date = Date()) -> Finished? {
+        defer {
+            articleID = nil
+            startedAt = nil
+        }
+        guard let articleID, let startedAt else { return nil }
+        return Finished(articleID: articleID, seconds: now.timeIntervalSince(startedAt))
+    }
+}
+
+/// Everything the reader document is built from; a change rebuilds it.
+struct ReaderDocumentTaskID: Equatable {
+    let articleID: UUID
+    let html: String?
+    let fallback: String
+    let imageURL: URL?
+    let title: String
+    let byline: String?
+    let baseURL: URL?
+
+    init(article: Article, content: ArticleContent?, html: String?) {
+        articleID = article.id
+        self.html = html
+        fallback = Self.fallbackText(article: article, content: content)
+        imageURL = article.imageURL
+        title = article.title
+        byline = article.author
+        baseURL = article.link
+    }
+
+    /// Shown when nothing in the markup survives sanitizing.
+    static func fallbackText(article: Article, content: ArticleContent?) -> String {
+        content?.contentText ?? article.summary ?? ""
+    }
+}
+
+/// The sanitized markup the reader document shows, tagged with its story.
+/// Sanitizing runs detached and can't be cancelled, so a slow result for the
+/// previous story can land after the reader has moved on: only the newest
+/// request may store one, and it is only ever served to its own story.
+struct ReaderDocumentSlot {
+    private var articleID: UUID?
+    private var html = ""
+    private var generation = 0
+
+    func html(for id: UUID) -> String { articleID == id ? html : "" }
+
+    /// Starts a request. The current markup stays up until the result lands,
+    /// so upgrading a story in place doesn't blank it.
+    mutating func begin() -> Int {
+        generation += 1
+        return generation
+    }
+
+    mutating func finish(_ request: Int, articleID: UUID, html: String) {
+        guard request == generation else { return }
+        self.articleID = articleID
+        self.html = html
+    }
+
+    /// The story has no markup; also abandons any request still running.
+    mutating func clear() {
+        generation += 1
+        articleID = nil
+        html = ""
+    }
+}
+
 struct DerivedContent {
     var htmlContent: String?
     var paragraphs: [String]
@@ -1288,9 +1371,46 @@ struct DerivedContent {
 
 /// Reference-type box for the memoized `DerivedContent`, held in `@State` so it
 /// survives `body` re-evaluations without itself triggering invalidations.
+/// Everything the derived text depends on. Holds the strings themselves:
+/// lengths miss a same-length edit, and comparing a string with an unchanged
+/// copy of itself is a pointer check where counting it is a full scan.
+struct DerivedContentKey: Equatable {
+    let articleID: UUID
+    let readerHTML: String?
+    let contentHTML: String?
+    let contentText: String?
+    let summary: String?
+    let imageURL: URL?
+
+    init(article: Article, content: ArticleContent?) {
+        articleID = article.id
+        readerHTML = content?.readerHTML
+        contentHTML = content?.contentHTML
+        contentText = content?.contentText
+        summary = article.summary
+        imageURL = article.imageURL
+    }
+}
+
 final class DerivedContentCache {
-    var key: Int = 0
+    var key: DerivedContentKey?
     var value: DerivedContent?
+}
+
+/// Remembers the header's word count, which scans the whole article and would
+/// otherwise run on every store publish.
+final class ReadingTimeCache {
+    private var text: String?
+    private var cached: Int?
+
+    /// Minutes at 200 words each, or nil for a text with no words.
+    func minutes(for text: String) -> Int? {
+        if self.text == text { return cached }
+        let words = text.split { $0.isWhitespace || $0.isNewline }.count
+        self.text = text
+        cached = words > 0 ? max(1, Int(round(Double(words) / 200.0))) : nil
+        return cached
+    }
 }
 
 /// Article hero image with a rounded-corner mask that's stable across the

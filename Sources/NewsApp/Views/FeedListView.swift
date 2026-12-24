@@ -13,6 +13,12 @@ enum SidebarRailMetrics {
     /// Width the hidden full sidebar lays out at while the rail shows, so its
     /// List isn't squeezed into the 72pt rail.
     static let hiddenFullSidebarWidth: CGFloat = 200
+
+    /// Width the full sidebar lays out at for a measured column width. On show
+    /// it must match the column, or its unread counts run under the divider.
+    static func fullSidebarWidth(column: CGFloat) -> CGFloat {
+        column < iconModeThreshold ? hiddenFullSidebarWidth : column
+    }
 }
 
 struct FeedListView: View {
@@ -52,7 +58,7 @@ struct FeedListView: View {
             // a plain ScrollView, is inserted and removed.
             ZStack(alignment: .topLeading) {
                 fullSidebar(grouped: grouped)
-                    .frame(width: max(proxy.size.width, SidebarRailMetrics.hiddenFullSidebarWidth),
+                    .frame(width: SidebarRailMetrics.fullSidebarWidth(column: proxy.size.width),
                            height: proxy.size.height, alignment: .topLeading)
                     .opacity(isRail ? 0 : 1)
                     .allowsHitTesting(!isRail)
@@ -225,8 +231,17 @@ struct FeedListView: View {
             .modifier(HardScrollEdgeModifier())
             .frame(maxHeight: .infinity)
             .onChange(of: feedStore.selectedSidebarItem) { _, newValue in
-                if let newValue {
-                    withAnimation { proxy.scrollTo(newValue, anchor: .center) }
+                // Not animated: inside withAnimation, scrolling this List to a
+                // row that is off screen does nothing.
+                if case .feed(let feedID) = newValue {
+                    // A clicked row is already on screen; scrolling could jump
+                    // to the same feed's row in another category.
+                    if let event = NSApp.currentEvent?.type, [.leftMouseDown, .leftMouseUp].contains(event) { return }
+                    // The ForEach's id. The List doesn't know the row's own
+                    // .id() until that row has been built.
+                    proxy.scrollTo(feedID)
+                } else if let newValue {
+                    proxy.scrollTo(newValue)
                 }
             }
             } // ScrollViewReader

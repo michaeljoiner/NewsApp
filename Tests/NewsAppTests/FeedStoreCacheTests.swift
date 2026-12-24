@@ -63,6 +63,45 @@ final class FeedStoreCacheTests: XCTestCase {
         }
     }
 
+    // MARK: - Staged content
+
+    /// The reader paints a body as soon as it is staged. A copy of the article
+    /// taken earlier still says there is none, so it must ask the store.
+    func testStagedBodyIsVisibleThroughTheStoreBeforeTheFlush() async {
+        let store = makeStore()
+        let feed = Feed(name: "F", feedURL: URL(string: "https://example.com/rss")!)
+        let article = makeArticle(feedID: feed.id, title: "No body yet")
+        store.feeds = [feed]
+        store.articlesByFeed = [feed.id: [article]]
+
+        store.updateArticle(articleID: article.id, contentText: "Body text", imageURL: nil)
+
+        XCTAssertEqual(store.articlesByFeed[feed.id]?.first?.hasContentText, false)
+        XCTAssertEqual(store.article(for: article.id)?.hasContentText, true)
+        let content = await store.articleContent(for: article.id)
+        XCTAssertEqual(content?.contentText, "Body text")
+    }
+
+    // MARK: - Topic match cache
+
+    func testPersistedTopicMatchesDropArticlesThatNoLongerExist() {
+        let feedA = UUID(), feedB = UUID(), topic = UUID(), emptyTopic = UUID(), deleted = UUID()
+        let a = makeArticle(feedID: feedA, title: "A")
+        let b = makeArticle(feedID: feedB, title: "B")
+
+        let snapshot = FeedStore.prunedTopicMatches(
+            fingerprint: "f",
+            evaluated: [a.id, b.id, deleted],
+            matches: [topic: [b.id, deleted], emptyTopic: [deleted]],
+            articlesByFeed: [feedA: [a], feedB: [b]]
+        )
+
+        XCTAssertEqual(snapshot.fingerprint, "f")
+        XCTAssertEqual(Set(snapshot.evaluatedArticleIDs), [a.id, b.id])
+        XCTAssertEqual(snapshot.matchesByTopic[topic], [b.id])
+        XCTAssertEqual(snapshot.matchesByTopic[emptyTopic], [])
+    }
+
     // MARK: - Ordering + dedupe semantics (inline path)
 
     func testSortedArticlesDedupesAcrossFeedsNewestFirst() {

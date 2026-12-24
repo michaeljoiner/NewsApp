@@ -1,0 +1,13 @@
+#!/bin/zsh
+# Send UI stage commands to the isolated copy and print each reply.
+#   scripts/stage/stage sidebar:all openArticle:1 capture:main:home
+# W = seconds to settle after each command, T = seconds to wait for a reply.
+here=${0:A:h}; tmp=~/Library/Containers/com.example.newsapp.runcheck13/Data/tmp
+post=${TMPDIR:-/tmp}/newsapp-stage-post
+[[ $post -nt $here/post.m ]] || clang -fobjc-arc -framework Foundation $here/post.m -o $post || exit 1
+for c in "$@"; do
+  tag=t$RANDOM; $post "@$tag $c" || exit 1
+  for i in {1..$((${T:-5}*10))}; do [[ -f $tmp/ack-$tag.txt ]] && break; sleep .1; done
+  cat $tmp/ack-$tag.txt 2>/dev/null || { echo "NO REPLY $c"; exit 1; }
+  rm -f $tmp/ack-$tag.txt; sleep ${W:-0.5}
+done

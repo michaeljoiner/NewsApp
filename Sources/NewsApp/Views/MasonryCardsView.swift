@@ -957,9 +957,9 @@ private struct NewspaperKeyScrollReceiver: NSViewRepresentable {
             ) { [weak self] note in
                 // Extracted before the actor hop: Notification isn't Sendable.
                 let direction = (note.userInfo?["direction"] as? Int) ?? 1
-                let isPage = (note.userInfo?["unit"] as? String) == "page"
+                let unit = ReaderScrollUnit(userInfo: note.userInfo)
                 MainActor.assumeIsolated {
-                    self?.scroll(direction: direction, isPage: isPage)
+                    self?.scroll(direction: direction, unit: unit)
                 }
             }
         }
@@ -971,16 +971,16 @@ private struct NewspaperKeyScrollReceiver: NSViewRepresentable {
             observer = nil
         }
 
-        private func scroll(direction: Int, isPage: Bool) {
+        private func scroll(direction: Int, unit: ReaderScrollUnit) {
             guard let scrollView = enclosingScrollView,
                   let documentView = scrollView.documentView else { return }
             let clip = scrollView.contentView
-            // Arrow steps match the reader's keyboard scroll; space moves
-            // most of a viewport, keeping one strip visible for continuity.
-            let step: CGFloat = isPage ? max(clip.bounds.height * 0.9, 80) : 80
+            // Same steps and limits as the reader's keyboard scroll.
+            let step = unit.distance(viewportHeight: clip.bounds.height)
             let current = clip.bounds.origin
-            let maxY = max(0, documentView.frame.height - clip.bounds.height)
-            let newY = min(max(current.y + CGFloat(direction) * step, 0), maxY)
+            let minY = -scrollView.contentInsets.top
+            let maxY = max(minY, documentView.frame.height - clip.bounds.height + scrollView.contentInsets.bottom)
+            let newY = min(max(current.y + CGFloat(direction) * step, minY), maxY)
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.12
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)

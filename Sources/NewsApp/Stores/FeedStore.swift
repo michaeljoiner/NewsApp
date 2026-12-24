@@ -4697,17 +4697,40 @@ final class FeedStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: delay * 1_000_000)
             }
             guard !Task.isCancelled, let self else { return }
-            let live = Set(self.allArticles().lazy.map { $0.id })
-            let snapshot = TopicMatchSnapshot(
-                fingerprint: self.topicsFingerprint,
-                evaluatedArticleIDs: Array(self.topicEvaluatedArticleIDs.intersection(live)),
-                matchesByTopic: self.topicMatchIDs.mapValues { Array($0.intersection(live)) }
-            )
+            // Value snapshots of the inputs: the live-ID set and intersections
+            // are O(corpus), so they run on the persistence queue. Enqueuing
+            // here keeps writes in the order they were taken.
+            let fingerprint = self.topicsFingerprint
+            let evaluated = self.topicEvaluatedArticleIDs
+            let matches = self.topicMatchIDs
+            let articles = self.articlesByFeed
             let persistence = self.persistence
             self.persistenceQueue.async {
-                persistence.saveTopicMatches(snapshot)
+                persistence.saveTopicMatches(Self.prunedTopicMatches(
+                    fingerprint: fingerprint, evaluated: evaluated,
+                    matches: matches, articlesByFeed: articles
+                ))
             }
         }
+    }
+
+    /// The persisted form of the match cache, without IDs of articles that no
+    /// longer exist.
+    nonisolated static func prunedTopicMatches(
+        fingerprint: String,
+        evaluated: Set<UUID>,
+        matches: [UUID: Set<UUID>],
+        articlesByFeed: [UUID: [Article]]
+    ) -> TopicMatchSnapshot {
+        var live = Set<UUID>(minimumCapacity: articlesByFeed.values.reduce(0) { $0 + $1.count })
+        for articles in articlesByFeed.values {
+            for article in articles { live.insert(article.id) }
+        }
+        return TopicMatchSnapshot(
+            fingerprint: fingerprint,
+            evaluatedArticleIDs: Array(evaluated.intersection(live)),
+            matchesByTopic: matches.mapValues { Array($0.intersection(live)) }
+        )
     }
 
     /// Post notifications for notify-enabled topics whose match set gained
