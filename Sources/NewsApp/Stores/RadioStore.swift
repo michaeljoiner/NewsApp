@@ -45,16 +45,20 @@ final class RadioStore: ObservableObject {
         stations.filter { $0.streamType != .aggregator }
     }
 
+    private static let distanceFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 0
+        return formatter
+    }()
+
     func formattedDistance(for station: RadioStation, fromLat lat: Double, lon: Double) -> String? {
         guard station.hasValidCoordinates, lat != 0 || lon != 0 else { return nil }
         let km = station.distance(fromLat: lat, lon: lon)
         if km < 1000 {
             return "\(Int(km)) km"
         } else {
-            let formatter = NumberFormatter()
-            formatter.numberStyle = .decimal
-            formatter.maximumFractionDigits = 0
-            return (formatter.string(from: NSNumber(value: km)) ?? "\(Int(km))") + " km"
+            return (Self.distanceFormatter.string(from: NSNumber(value: km)) ?? "\(Int(km))") + " km"
         }
     }
 

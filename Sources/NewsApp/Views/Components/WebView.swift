@@ -91,7 +91,12 @@ struct WebView: NSViewRepresentable {
 
     @MainActor
     private func replaceWebView(in container: NSView, coordinator: Coordinator) {
-        coordinator.webView?.removeFromSuperview()
+        if let oldWebView = coordinator.webView {
+            oldWebView.stopLoading()
+            oldWebView.navigationDelegate = nil
+            oldWebView.removeFromSuperview()
+        }
+        coordinator.expandedClipHeight = .greatestFiniteMagnitude
         let newWebView = makeWebView()
         coordinator.webView = newWebView
         newWebView.navigationDelegate = coordinator
@@ -110,6 +115,10 @@ struct WebView: NSViewRepresentable {
             newWebView.load(URLRequest(url: rewritten))
         }
     }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.teardown()
+    }
 }
 
 @MainActor
@@ -127,14 +136,36 @@ final class Coordinator: NSObject, WKNavigationDelegate {
 
     // Note: scrollObserver is automatically removed when NotificationCenter deallocates it
 
-    func observeScroll(in webView: WKWebView) {
+    /// Called when SwiftUI removes the pane: stop the page and drop the
+    /// observers now rather than whenever the coordinator happens to deinit.
+    func teardown() {
+        if let scrollObserver {
+            NotificationCenter.default.removeObserver(scrollObserver)
+            self.scrollObserver = nil
+        }
+        if let readerScrollObserver {
+            NotificationCenter.default.removeObserver(readerScrollObserver)
+            self.readerScrollObserver = nil
+        }
+        if let webView {
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+            webView.loadHTMLString("", baseURL: nil)
+        }
+    }
+
+    func observeScroll(in webView: WKWebView, attempt: Int = 0) {
         if let scrollObserver = scrollObserver {
             NotificationCenter.default.removeObserver(scrollObserver)
+            self.scrollObserver = nil
         }
         guard let scrollView = findScrollView(in: webView) else {
+            // Bounded: a web view that never grows a scroll view (or was
+            // replaced) must not keep rescheduling forever.
+            guard attempt < 20 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak webView] in
-                guard let self, let webView else { return }
-                self.observeScroll(in: webView)
+                guard let self, let webView, self.webView === webView else { return }
+                self.observeScroll(in: webView, attempt: attempt + 1)
             }
             return
         }
@@ -173,9 +204,9 @@ final class Coordinator: NSObject, WKNavigationDelegate {
             forName: .scrollReader, object: nil, queue: .main
         ) { [weak self] note in
             let direction = (note.userInfo?["direction"] as? Int) ?? 1
-            // Space pages by 90% of the visible height; arrows step 80pt.
-            let pages = (note.userInfo?["unit"] as? String) == "page"
-            let delta = pages ? "\(direction) * window.innerHeight * 0.9" : "\(direction * 80)"
+            // Space pages by 90% of the visible height; arrows step 80pt;
+            // home/end go to the top or bottom.
+            let delta = ReaderScrollUnit(userInfo: note.userInfo).javaScriptDistance(direction: direction)
             Task { @MainActor in
                 guard let self, let webView = self.webView else { return }
                 _ = try? await webView.evaluateJavaScript("window.scrollBy({top: \(delta), behavior: 'smooth'})")

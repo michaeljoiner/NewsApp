@@ -396,7 +396,14 @@ final class FeedStore: ObservableObject {
     private var persistenceRetryAttempt = 0
     @Published private(set) var persistenceError: String?
     private static let articlePersistDebounceMs: UInt64 = 750
-    private var willTerminateObserver: NSObjectProtocol?
+    // nonisolated(unsafe): set once on the main actor, read only in deinit.
+    nonisolated(unsafe) private var willTerminateObserver: NSObjectProtocol?
+
+    deinit {
+        if let obs = willTerminateObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
 
     // MARK: - Refresh batching
     //
@@ -488,6 +495,10 @@ final class FeedStore: ObservableObject {
 
     // Polymarket sort cache: [feedID: [sort: articles]]
     private var polymarketSortCache: [UUID: [PolymarketSort: [Article]]] = [:]
+    /// The in-flight fast refresh per Polymarket feed. A new sort or refresh
+    /// cancels the previous one so a slow, superseded response can't land
+    /// over the sort the user picked last.
+    private var polymarketRefreshTasks: [UUID: Task<Void, Never>] = [:]
     @Published var polymarketLoadingFeedID: UUID?
 
     /// O(1) cache of unread counts per feed, kept in sync with `articlesByFeed`.
@@ -828,10 +839,17 @@ final class FeedStore: ObservableObject {
         guard enabled else { return }
 
         let interval = UInt64(autoRefreshIntervalMinutes * 60)
-        autoRefreshTask = Task {
+        autoRefreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: interval * 1_000_000_000)
-                await refreshAll(respectTTL: true)
+                // A cancelled sleep throws; `try?` used to swallow that and
+                // run one more full refresh after the timer was reconfigured.
+                do {
+                    try await Task.sleep(nanoseconds: interval * 1_000_000_000)
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled, let self else { break }
+                await self.refreshAll(respectTTL: true)
             }
         }
     }
@@ -1143,7 +1161,7 @@ final class FeedStore: ObservableObject {
         for (feedID, list) in cleanedByFeed { updated[feedID] = list }
         articlesByFeed = updated
         stageContentDeletes(allRemoveIDs)
-        for feedID in cleanedByFeed.keys { refreshUnreadCount(for: feedID) }
+        refreshUnreadCounts(for: cleanedByFeed.keys)
         schedulePersistArticles(feedIDs: Set(cleanedByFeed.keys))
         invalidateArticleCache()
         logger.log("Duplicate sweep removed=\(allRemoveIDs.count)")
@@ -1677,9 +1695,10 @@ final class FeedStore: ObservableObject {
             }
         }
 
-        // Fetch fresh data in background
-        Task(priority: .userInitiated) {
-            await refreshPolymarketFast(feedID: feedID, sort: sort)
+        // Fetch fresh data in background, cancelling any superseded refresh
+        polymarketRefreshTasks[feedID]?.cancel()
+        polymarketRefreshTasks[feedID] = Task(priority: .userInitiated) { [weak self] in
+            await self?.refreshPolymarketFast(feedID: feedID, sort: sort)
         }
     }
 
@@ -1696,22 +1715,35 @@ final class FeedStore: ObservableObject {
 
         do {
             let entries = try await polymarketService.fetchEntries(config: config)
+            // Re-resolve after the await: the feed may have been deleted or
+            // moved, and the pre-await index would then be stale.
+            guard !Task.isCancelled else { return }
+            guard let currentIndex = feeds.firstIndex(where: { $0.id == feedID }) else {
+                if polymarketLoadingFeedID == feedID { polymarketLoadingFeedID = nil }
+                return
+            }
             let existing = articlesByFeed[feedID] ?? []
-            let merged = Self.mergeEntries(entries: entries, existing: existing, feed: feeds[index],
+            let merged = Self.mergeEntries(entries: entries, existing: existing, feed: feeds[currentIndex],
                                            prunedReadRefs: prunedReadRefs(for: feedID))
 
-            // Update cache and UI
+            // Always cache; only show it if this sort is still the active one.
             if polymarketSortCache[feedID] == nil {
                 polymarketSortCache[feedID] = [:]
             }
             polymarketSortCache[feedID]?[sort] = merged.articles
-            applyMergeResult(merged, for: feedID)
-            schedulePersistArticles(feedIDs: [feedID])
+            if feeds[currentIndex].polymarketConfig?.sort == sort {
+                applyMergeResult(merged, for: feedID)
+                schedulePersistArticles(feedIDs: [feedID])
+            }
         } catch {
-            logger.error("Polymarket refresh failed: \(error)")
+            if !Task.isCancelled {
+                logger.error("Polymarket refresh failed: \(error)")
+            }
         }
 
-        polymarketLoadingFeedID = nil
+        if !Task.isCancelled && polymarketLoadingFeedID == feedID {
+            polymarketLoadingFeedID = nil
+        }
     }
 
     /// Quick refresh for Polymarket - used by refresh button
@@ -1720,9 +1752,9 @@ final class FeedStore: ObservableObject {
               let config = feeds[index].polymarketConfig else { return }
 
         polymarketLoadingFeedID = feedID
-
-        Task(priority: .userInitiated) {
-            await refreshPolymarketFast(feedID: feedID, sort: config.sort)
+        polymarketRefreshTasks[feedID]?.cancel()
+        polymarketRefreshTasks[feedID] = Task(priority: .userInitiated) { [weak self] in
+            await self?.refreshPolymarketFast(feedID: feedID, sort: config.sort)
         }
     }
 
@@ -1731,18 +1763,25 @@ final class FeedStore: ObservableObject {
     }
 
     func removeFeeds(at offsets: IndexSet) {
-        let ids = offsets.map { feeds[$0].id }
-        for offset in offsets {
-            enqueueUnsubscribeIfServiceFeed(feeds[offset])
+        let validOffsets = IndexSet(offsets.filter { feeds.indices.contains($0) })
+        guard !validOffsets.isEmpty else { return }
+        let removedFeeds = validOffsets.map { feeds[$0] }
+        let ids = removedFeeds.map(\.id)
+        for feed in removedFeeds {
+            enqueueUnsubscribeIfServiceFeed(feed)
+            // Same rule as deleteFeed: only local feeds have CloudKit records.
+            if feed.accountID == nil {
+                cloudSync?.feedRemoved(feedURL: feed.feedURL)
+            }
         }
-        feeds.remove(atOffsets: offsets)
+        feeds.remove(atOffsets: validOffsets)
         ids.forEach { purgeArticles(forFeedID: $0) }
         persistFeeds(feeds)
         schedulePersistArticles(feedIDs: Set(ids))
         if let selection = selectedSidebarItem, case .feed(let selectedID) = selection, ids.contains(selectedID) {
             selectedSidebarItem = .list(FeedStore.allFeedsID)
         }
-        logger.log("Feeds removed count=\(offsets.count)")
+        logger.log("Feeds removed count=\(removedFeeds.count)")
     }
 
     func toggleFeedEnabled(_ feed: Feed) {
@@ -1837,6 +1876,11 @@ final class FeedStore: ObservableObject {
         }
         articlesByFeed.removeValue(forKey: id)
         unreadCountByFeed[id] = nil
+        // Cancelling the refresh makes it exit before its own cleanup, so
+        // the loading flag for this feed is cleared here instead.
+        polymarketRefreshTasks.removeValue(forKey: id)?.cancel()
+        polymarketSortCache.removeValue(forKey: id)
+        if polymarketLoadingFeedID == id { polymarketLoadingFeedID = nil }
     }
 
     /// Deleting a service feed unsubscribes on the service (PRD §5.3); the
@@ -2938,9 +2982,7 @@ final class FeedStore: ObservableObject {
             ($0, newArticles[$0] ?? [])
         }))
         articlesByFeed = newArticles
-        for feedID in changedFeedIDs {
-            refreshUnreadCount(for: feedID)
-        }
+        refreshUnreadCounts(for: changedFeedIDs)
         starredCount += starredDelta
         schedulePersistArticles(feedIDs: changedFeedIDs)
     }
@@ -3157,6 +3199,11 @@ final class FeedStore: ObservableObject {
         articleIndex.removeAll()
         isArticleIndexDirty = true
         polymarketSortCache.removeAll()
+        // Every article is gone; drop topic matches with them. The bumped
+        // generation discards any scan still running over the old corpus.
+        topicScanGeneration += 1
+        topicMatchIDs.removeAll()
+        topicEvaluatedArticleIDs.removeAll()
         unreadSnapshotIDs = []
         uiState.selectedArticleID = nil
         articlesByFeed = [:]
@@ -3266,9 +3313,7 @@ final class FeedStore: ObservableObject {
         articlesByFeed = newArticles
         patchRefreshBuffer(with: changed)
         patchStagedContentMutations(with: changed)
-        for feedID in affectedFeeds {
-            refreshUnreadCount(for: feedID)
-        }
+        refreshUnreadCounts(for: affectedFeeds)
         schedulePersistArticles(feedIDs: affectedFeeds)
         cloudSync?.articleStatesChanged(changed)
         enqueueServiceStateChange(isRead ? .markRead : .markUnread, articles: changed)
@@ -3397,9 +3442,7 @@ final class FeedStore: ObservableObject {
             }))
             articlesByFeed = newArticles
             removeFromRefreshBuffer(prunedIDsByFeed)
-            for feedID in prunedFeedIDs {
-                refreshUnreadCount(for: feedID)
-            }
+            refreshUnreadCounts(for: prunedFeedIDs)
             // The dedupe memo is keyed by article ID; drop entries for pruned
             // articles so the session-long memo doesn't accumulate dead IDs.
             for removedIDs in removedIDsByFeed.values {
@@ -5847,6 +5890,7 @@ final class FeedStore: ObservableObject {
     private func applyDiscoveredImages(_ urls: [UUID: URL]) {
         var remaining = urls
         var changedFeedIDs = Set<UUID>()
+        var updatedArticles = articlesByFeed
         for (feedID, list) in articlesByFeed {
             guard !remaining.isEmpty else { break }
             var newList = list
@@ -5858,11 +5902,13 @@ final class FeedStore: ObservableObject {
                 }
             }
             if changed {
-                articlesByFeed[feedID] = newList
+                updatedArticles[feedID] = newList
                 changedFeedIDs.insert(feedID)
             }
         }
-        if remaining.count != urls.count {
+        // One publish (and one cache invalidation) for the whole batch.
+        if !changedFeedIDs.isEmpty {
+            articlesByFeed = updatedArticles
             schedulePersistArticles(feedIDs: changedFeedIDs)
         }
     }
@@ -6326,8 +6372,12 @@ final class FeedStore: ObservableObject {
     /// refresh results appear inline without rebuilding the existing entries.
     private func extendUnreadSnapshotForRefresh() {
         guard selectedSidebarItem == .list(FeedStore.unreadID) else { return }
+        var updated = unreadSnapshotIDs
         for article in allArticles() where !article.isRead {
-            unreadSnapshotIDs.insert(article.id)
+            updated.insert(article.id)
+        }
+        if updated != unreadSnapshotIDs {
+            unreadSnapshotIDs = updated
         }
     }
 
@@ -6646,6 +6696,16 @@ final class FeedStore: ObservableObject {
         unreadCountByFeed[feedID] = (articlesByFeed[feedID] ?? []).reduce(0) {
             $0 + ($1.isRead ? 0 : 1)
         }
+    }
+
+    /// Recount several feeds with one write to the @Published dictionary
+    /// (one objectWillChange and one cache invalidation, not one per feed).
+    private func refreshUnreadCounts<S: Sequence>(for feedIDs: S) where S.Element == UUID {
+        var counts = unreadCountByFeed
+        for feedID in feedIDs {
+            counts[feedID] = (articlesByFeed[feedID] ?? []).reduce(0) { $0 + ($1.isRead ? 0 : 1) }
+        }
+        unreadCountByFeed = counts
     }
 
     /// Adjust the cached count by ±1 for individual mark-read toggles.

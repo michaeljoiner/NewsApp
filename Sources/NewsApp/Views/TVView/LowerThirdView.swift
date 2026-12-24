@@ -95,15 +95,19 @@ struct LowerThirdView: View {
         .onChange(of: article.id) { _, _ in
             // Reset state when article changes
             resetState()
-            // Clear favicon so wrong one doesn't show
-            faviconImage = nil
         }
         .onAppear {
             if isVisible {
                 animateIn()
             }
         }
+        .onDisappear {
+            transitionWorkItem?.cancel()
+            transitionWorkItem = nil
+        }
         .task(id: faviconURL) {
+            // Clear first so the previous source's icon never lingers.
+            faviconImage = nil
             await loadFavicon()
         }
         .task(id: article.id) {
@@ -322,7 +326,7 @@ struct LowerThirdView: View {
 
     private func loadFavicon() async {
         guard let url = faviconURL else { return }
-        if let image = await ImagePrefetcher.shared.loadImage(for: url) {
+        if let image = await ImagePrefetcher.shared.loadImage(for: url), !Task.isCancelled {
             faviconImage = image
         }
     }
@@ -634,6 +638,11 @@ struct TVInfoWidget: View {
     @StateObject private var weather = SharedWeatherService.shared
     @State private var cityIndex = 0
     @State private var cityTimer: Timer?
+    @State private var cachedQRImage: NSImage?
+    @State private var cachedQRURL: URL?
+
+    /// CIContext is expensive (GPU setup); one serves every QR render.
+    private static let qrCIContext = CIContext()
 
     // Major global cities for cycling when no weather configured
     private let globalCities: [(name: String, timezone: String)] = [
@@ -654,7 +663,7 @@ struct TVInfoWidget: View {
     var body: some View {
         VStack(alignment: .center, spacing: 10) {
             // QR Code (if URL provided)
-            if let url = articleURL, let qrImage = generateQRCode(from: url.absoluteString) {
+            if articleURL != nil, let qrImage = cachedQRImage {
                 VStack(spacing: 5) {
                     Image(nsImage: qrImage)
                         .interpolation(.none)
@@ -730,10 +739,14 @@ struct TVInfoWidget: View {
             if hasConfiguredWeather { configureWeather() }
         }
         .onAppear {
+            updateQRCodeIfNeeded()
             startTimers()
             if hasConfiguredWeather {
                 configureWeather()
             }
+        }
+        .onChange(of: articleURL) { _, _ in
+            updateQRCodeIfNeeded()
         }
         .onDisappear {
             cityTimer?.invalidate()
@@ -743,8 +756,14 @@ struct TVInfoWidget: View {
 
     // MARK: - QR Code Generation
 
+    /// The body re-renders with the clock; the QR only changes with the story.
+    private func updateQRCodeIfNeeded() {
+        guard cachedQRURL != articleURL || (articleURL != nil && cachedQRImage == nil) else { return }
+        cachedQRURL = articleURL
+        cachedQRImage = articleURL.flatMap { generateQRCode(from: $0.absoluteString) }
+    }
+
     private func generateQRCode(from string: String) -> NSImage? {
-        let context = CIContext()
         let filter = CIFilter.qrCodeGenerator()
 
         filter.message = Data(string.utf8)
@@ -756,7 +775,7 @@ struct TVInfoWidget: View {
         let scale = 6.0
         let scaledImage = outputImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
 
-        guard let cgImage = context.createCGImage(scaledImage, from: scaledImage.extent) else { return nil }
+        guard let cgImage = Self.qrCIContext.createCGImage(scaledImage, from: scaledImage.extent) else { return nil }
 
         return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }

@@ -821,7 +821,7 @@ private struct LibraryView: View {
                 )
             )
         }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.xml, .init(filenameExtension: "opml")!]) { result in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [UTType.xml, UTType(filenameExtension: "opml")].compactMap { $0 }) { result in
             if case let .success(url) = result {
                 let added = feedStore.importOPML(from: url)
                 importMessage = added == 1 ? "Imported 1 feed." : "Imported \(added) feeds."

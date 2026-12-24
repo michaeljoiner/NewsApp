@@ -173,11 +173,13 @@ enum PlainKeyShortcutGuard {
     }
 
     /// Text inputs and web views (whose pages may have their own fields and
-    /// shortcuts).
+    /// shortcuts). The reader document's web view is our own markup with no
+    /// inputs, so with it focused the app's keys still apply.
     static func responderTakesTyping(_ responder: NSResponder) -> Bool {
         if responder is NSTextView || responder is NSTextField { return true }
         var view = responder as? NSView
         while let current = view {
+            if current is ReaderKeyboardScrollTarget { return false }
             if current is WKWebView { return true }
             view = current.superview
         }

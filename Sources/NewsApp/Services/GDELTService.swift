@@ -128,7 +128,11 @@ final class GDELTService: @unchecked Sendable {
         return trimmed.lowercased()
     }
 
+    private static let dateFormatterLock = NSLock()
+
     private static func parseDate(_ value: String) -> Date? {
+        dateFormatterLock.lock()
+        defer { dateFormatterLock.unlock() }
         return GDELTService.dateFormatter.date(from: value)
     }
 

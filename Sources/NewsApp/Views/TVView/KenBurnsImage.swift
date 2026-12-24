@@ -147,17 +147,23 @@ struct KenBurnsImage: View {
         let viewSize = geometry.size
         let imgSize = image.size
 
+        // Guard against 0-dimension initial GeometryReader passes or malformed images
+        let safeImgW = max(1, imgSize.width)
+        let safeImgH = max(1, imgSize.height)
+        let safeViewW = max(1, viewSize.width)
+        let safeViewH = max(1, viewSize.height)
+
         // Calculate how to fill the screen while respecting aspect ratio
-        let imageAspect = imgSize.width / imgSize.height
-        let viewAspect = viewSize.width / viewSize.height
+        let imageAspect = safeImgW / safeImgH
+        let viewAspect = safeViewW / safeViewH
 
         // Determine base scale to fill the view (with extra margin for effects)
         let baseScale: CGFloat = imageAspect > viewAspect
-            ? viewSize.height / imgSize.height
-            : viewSize.width / imgSize.width
+            ? safeViewH / safeImgH
+            : safeViewW / safeImgW
 
-        let scaledWidth = imgSize.width * baseScale
-        let scaledHeight = imgSize.height * baseScale
+        let scaledWidth = safeImgW * baseScale
+        let scaledHeight = safeImgH * baseScale
 
         // Current animation state
         let currentState: CinematicState = enabled
@@ -249,6 +255,9 @@ extension CinematicEffect {
 
     /// Select effect appropriate for image aspect ratio
     static func selectFor(imageSize: CGSize, index: Int) -> CinematicEffect {
+        guard imageSize.width > 0, imageSize.height > 0 else {
+            return selectFor(index: index)
+        }
         let aspectRatio = imageSize.width / imageSize.height
         let variation = index % 6
 

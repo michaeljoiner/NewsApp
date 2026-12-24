@@ -76,9 +76,16 @@ final class CloudSyncManager: ObservableObject {
     var stagedStateRefs: [String: StagedStateRef] = [:]
     /// Set once at app start; sources the synced sidebar-arrangement prefs.
     weak var settings: SettingsStore?
-    private var arrangementObserver: NSObjectProtocol?
-    private var radioChangedObserver: NSObjectProtocol?
-    private var radioRemovedObserver: NSObjectProtocol?
+    // nonisolated(unsafe): written once on the main actor, read only in deinit.
+    nonisolated(unsafe) private var arrangementObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var radioChangedObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var radioRemovedObserver: NSObjectProtocol?
+
+    deinit {
+        if let obs = arrangementObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = radioChangedObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = radioRemovedObserver { NotificationCenter.default.removeObserver(obs) }
+    }
 
     /// Fixed record name for the single sidebar-preferences record
     /// (category order, custom sidebar order, sort mode). Last writer wins.

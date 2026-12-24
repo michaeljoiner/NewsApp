@@ -338,6 +338,25 @@ final class FeedStoreCacheTests: XCTestCase {
         XCTAssertEqual(store.starredCount, 1)
     }
 
+    /// Deleting a feed cancels its Polymarket refresh, and a cancelled
+    /// refresh exits before its own cleanup; the delete must clear the
+    /// loading flag itself or the spinner sticks on a feed that's gone.
+    func testDeletingFeedClearsItsPolymarketLoadingFlag() {
+        let store = makeStore()
+        let feed = Feed(name: "Markets", feedURL: URL(string: "https://markets.example.com/rss")!)
+        let other = Feed(name: "Other", feedURL: URL(string: "https://other.example.com/rss")!)
+        store.feeds = [feed, other]
+
+        store.polymarketLoadingFeedID = feed.id
+        store.deleteFeed(id: feed.id)
+        XCTAssertNil(store.polymarketLoadingFeedID)
+
+        // Another feed's flag is left alone.
+        store.polymarketLoadingFeedID = other.id
+        store.removeRemoteFeed(feedURL: URL(string: "https://nothing.example.com/rss")!)
+        XCTAssertEqual(store.polymarketLoadingFeedID, other.id)
+    }
+
     // MARK: - Detached retention cleanup
 
     func testCleanupPrunesOldArticlesKeepsStarredAndFloor() async throws {

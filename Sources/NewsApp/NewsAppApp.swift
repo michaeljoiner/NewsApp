@@ -345,11 +345,17 @@ struct WindowAccessor: NSViewRepresentable {
 
         private func hideTitleImmediately() {
             guard let window = window else { return }
-            window.titleVisibility = .hidden
+            // Write only on change: this runs on every didUpdate, and a
+            // redundant property set can schedule yet another window update.
+            if window.titleVisibility != .hidden {
+                window.titleVisibility = .hidden
+            }
             // The app draws its own header hairline in every theme (tinted to
             // exactly match the split-view dividers); the system separator on
             // top of it reads as a second, wrong-colored line.
-            window.titlebarSeparatorStyle = .none
+            if window.titlebarSeparatorStyle != .none {
+                window.titlebarSeparatorStyle = .none
+            }
         }
 
         private func scheduleApply() {
@@ -376,7 +382,9 @@ struct WindowAccessor: NSViewRepresentable {
             // setting them here (re-applied on every NSWindow.didUpdateNotification)
             // fought the glass host's clear window and kept it opaque.
             if let toolbar = window.toolbar {
-                toolbar.isVisible = true
+                if !toolbar.isVisible {
+                    toolbar.isVisible = true
+                }
                 // macOS 26 draws native Liquid Glass buttons only for
                 // bordered items; earlier systems keep the flat look the
                 // header has always had.

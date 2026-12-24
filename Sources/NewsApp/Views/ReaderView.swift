@@ -1513,6 +1513,7 @@ private struct ReaderScrollContainer<Content: View>: NSViewRepresentable {
         private var boundsObserver: NSObjectProtocol?
         private var frameObserver: NSObjectProtocol?
         private var keyboardObserver: NSObjectProtocol?
+        private var focusObserver: NSObjectProtocol?
         private var lastLayoutKey: AnyHashable?
         private var lastMeasuredWidth: CGFloat = 0
         private var measureScheduled = false
@@ -1659,27 +1660,23 @@ private struct ReaderScrollContainer<Content: View>: NSViewRepresentable {
                 queue: .main
             ) { [weak self] note in
                 let direction = (note.userInfo?["direction"] as? Int) ?? 1
-                // Space pages by most of a screen (keeping a line of overlap
-                // for context); arrows and j/k step by a fixed amount.
-                let pages = (note.userInfo?["unit"] as? String) == "page"
+                let unit = ReaderScrollUnit(userInfo: note.userInfo)
                 MainActor.assumeIsolated {
-                    guard let self, let scrollView = self.scrollView,
-                          let documentView = scrollView.documentView else { return }
-                    let clip = scrollView.contentView
-                    let current = clip.bounds.origin
-                    let maxY = max(0, documentView.frame.height - clip.bounds.height)
-                    let step = pages ? clip.bounds.height * 0.9 : 80
-                    let delta = CGFloat(direction) * step
-                    let newY = min(max(current.y + delta, 0), maxY)
-
-                    NSAnimationContext.runAnimationGroup { ctx in
-                        ctx.duration = 0.12
-                        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                        ctx.allowsImplicitAnimation = true
-                        clip.setBoundsOrigin(NSPoint(x: current.x, y: newY))
-                        scrollView.reflectScrolledClipView(clip)
-                    }
+                    guard let self,
+                          let scrollView = self.scrollView as? ReaderNSScrollView else { return }
+                    scrollView.keyboardScroll(direction: direction, unit: unit)
                     self.reportViewportAndOffset(from: scrollView)
+                }
+            }
+            focusObserver = NotificationCenter.default.addObserver(
+                forName: .focusReaderPane,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let window = note.object as? NSWindow
+                MainActor.assumeIsolated {
+                    guard let scrollView = self?.scrollView else { return }
+                    ReaderKeyboardFocus.takeFocus(scrollView, requestedFor: window)
                 }
             }
         }
@@ -1697,10 +1694,56 @@ private struct ReaderScrollContainer<Content: View>: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(keyboardObserver)
             }
             keyboardObserver = nil
+            if let focusObserver {
+                NotificationCenter.default.removeObserver(focusObserver)
+            }
+            focusObserver = nil
         }
     }
 
-    private final class ReaderNSScrollView: NSScrollView {
+    /// Takes first responder when keyboard focus moves into the reader pane
+    /// (right arrow from the article list) and scrolls the story for the
+    /// standard reading keys. Other keys continue up the responder chain.
+    private final class ReaderNSScrollView: NSScrollView, ReaderKeyboardScrollTarget {
+        override var acceptsFirstResponder: Bool { true }
+
+        override func keyDown(with event: NSEvent) {
+            guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+                super.keyDown(with: event)
+                return
+            }
+            let shift = event.modifierFlags.contains(.shift)
+            switch event.keyCode {
+            case 125: keyboardScroll(direction: 1, unit: .line)        // down arrow
+            case 126: keyboardScroll(direction: -1, unit: .line)       // up arrow
+            case 49: keyboardScroll(direction: shift ? -1 : 1, unit: .page) // space
+            case 121: keyboardScroll(direction: 1, unit: .page)        // page down
+            case 116: keyboardScroll(direction: -1, unit: .page)       // page up
+            case 119: keyboardScroll(direction: 1, unit: .document)    // end
+            case 115: keyboardScroll(direction: -1, unit: .document)   // home
+            default: super.keyDown(with: event)
+            }
+        }
+
+        /// Animated keyboard scroll, clamped like the wheel path.
+        func keyboardScroll(direction: Int, unit: ReaderScrollUnit) {
+            guard let documentView else { return }
+            let clip = contentView
+            let current = clip.bounds.origin
+            let minY = -contentInsets.top
+            let maxY = max(minY, documentView.frame.height - clip.bounds.height + contentInsets.bottom)
+            let delta = CGFloat(direction) * unit.distance(viewportHeight: clip.bounds.height)
+            let newY = min(max(current.y + delta, minY), maxY)
+            guard newY != current.y else { return }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                ctx.allowsImplicitAnimation = true
+                clip.setBoundsOrigin(NSPoint(x: current.x, y: newY))
+                reflectScrolledClipView(clip)
+            }
+        }
+
         override func scrollWheel(with event: NSEvent) {
             guard event.hasPreciseScrollingDeltas else {
                 let delta = event.scrollingDeltaY

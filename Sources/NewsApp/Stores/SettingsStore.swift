@@ -1040,6 +1040,38 @@ enum TypographyPreset: String, CaseIterable, Identifiable, Codable {
         case .softRound: return "Rounded faces, relaxed rhythm"
         }
     }
+
+    /// Typeface the preset gives the article reader.
+    var readerFamily: ReaderFontFamily {
+        switch self {
+        case .editorial: return .classic
+        case .newsprint: return .charter
+        case .drudgeReport: return .georgia
+        case .magazine: return .display
+        case .paperback: return .palatino
+        case .novel: return .iowan
+        case .wireService: return .avenir
+        case .ticker: return .terminal
+        case .focus: return .sans
+        case .softRound: return .rounded
+        }
+    }
+
+    /// Typeface the preset gives article lists and the sidebar.
+    var listFamily: ReaderFontFamily {
+        switch self {
+        case .editorial: return .sans
+        case .newsprint: return .charter
+        case .drudgeReport: return .mono
+        case .magazine: return .display
+        case .paperback: return .palatino
+        case .novel: return .iowan
+        case .wireService: return .avenir
+        case .ticker: return .terminal
+        case .focus: return .sans
+        case .softRound: return .rounded
+        }
+    }
 }
 
 /// A one-tap style: a color theme and a typography preset curated to work
@@ -1143,13 +1175,13 @@ extension SettingsStore {
         let savedArticleMetaSize = articleMetaSize
 
         typographyPreset = preset
+        readerFontFamily = preset.readerFamily
+        listFontFamily = preset.listFamily
         switch preset {
         case .editorial:
-            readerFontFamily = .classic
             readerFontSize = 19
             readerLineSpacing = 8
             readerMaxWidth = 720
-            listFontFamily = .sans
             listDensity = .comfortable
             articleListStyle = .standard
             feedTitleSize = 13
@@ -1158,11 +1190,9 @@ extension SettingsStore {
             articleSummarySize = 13
             articleMetaSize = 11
         case .newsprint:
-            readerFontFamily = .charter
             readerFontSize = 18
             readerLineSpacing = 7
             readerMaxWidth = 700
-            listFontFamily = .charter
             listDensity = .comfortable
             articleListStyle = .newspaper
             feedTitleSize = 13
@@ -1171,11 +1201,9 @@ extension SettingsStore {
             articleSummarySize = 13
             articleMetaSize = 11
         case .drudgeReport:
-            readerFontFamily = .georgia
             readerFontSize = 18
             readerLineSpacing = 6
             readerMaxWidth = 680
-            listFontFamily = .mono
             listDensity = .compact
             articleListStyle = .newspaper
             feedTitleSize = 12
@@ -1184,11 +1212,9 @@ extension SettingsStore {
             articleSummarySize = 11
             articleMetaSize = 10
         case .magazine:
-            readerFontFamily = .display
             readerFontSize = 20
             readerLineSpacing = 9
             readerMaxWidth = 780
-            listFontFamily = .display
             listDensity = .comfortable
             articleListStyle = .standard
             feedTitleSize = 14
@@ -1197,11 +1223,9 @@ extension SettingsStore {
             articleSummarySize = 14
             articleMetaSize = 11
         case .paperback:
-            readerFontFamily = .palatino
             readerFontSize = 19
             readerLineSpacing = 8
             readerMaxWidth = 740
-            listFontFamily = .palatino
             listDensity = .comfortable
             articleListStyle = .standard
             feedTitleSize = 13
@@ -1210,11 +1234,9 @@ extension SettingsStore {
             articleSummarySize = 13
             articleMetaSize = 11
         case .wireService:
-            readerFontFamily = .avenir
             readerFontSize = 17
             readerLineSpacing = 6
             readerMaxWidth = 700
-            listFontFamily = .avenir
             listDensity = .compact
             articleListStyle = .standard
             feedTitleSize = 12
@@ -1223,11 +1245,9 @@ extension SettingsStore {
             articleSummarySize = 12
             articleMetaSize = 10
         case .focus:
-            readerFontFamily = .sans
             readerFontSize = 18
             readerLineSpacing = 7
             readerMaxWidth = 680
-            listFontFamily = .sans
             listDensity = .comfortable
             articleListStyle = .standard
             feedTitleSize = 13
@@ -1236,11 +1256,9 @@ extension SettingsStore {
             articleSummarySize = 12
             articleMetaSize = 11
         case .softRound:
-            readerFontFamily = .rounded
             readerFontSize = 18
             readerLineSpacing = 7
             readerMaxWidth = 710
-            listFontFamily = .rounded
             listDensity = .comfortable
             articleListStyle = .standard
             feedTitleSize = 13
@@ -1249,11 +1267,9 @@ extension SettingsStore {
             articleSummarySize = 12
             articleMetaSize = 11
         case .novel:
-            readerFontFamily = .iowan
             readerFontSize = 19
             readerLineSpacing = 8
             readerMaxWidth = 700
-            listFontFamily = .iowan
             listDensity = .comfortable
             articleListStyle = .standard
             feedTitleSize = 13
@@ -1262,11 +1278,9 @@ extension SettingsStore {
             articleSummarySize = 13
             articleMetaSize = 11
         case .ticker:
-            readerFontFamily = .terminal
             readerFontSize = 16
             readerLineSpacing = 5
             readerMaxWidth = 680
-            listFontFamily = .terminal
             listDensity = .compact
             articleListStyle = .newspaper
             feedTitleSize = 12

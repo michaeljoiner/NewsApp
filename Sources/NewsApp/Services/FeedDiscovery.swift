@@ -50,10 +50,16 @@ struct FeedDiscoveryResult: Sendable {
 
 final class FeedDiscovery: @unchecked Sendable {
 
-    /// Set when a verification attempt was rejected with HTTP 429 during the
-    /// current discover() call; lets platform-pattern candidates be accepted
-    /// despite the rate limit. Reset at the start of each discovery.
-    private var lastVerificationSawRateLimit = false
+    private enum VerificationOutcome: Sendable {
+        case verified(DiscoveredFeed)
+        case rateLimited
+        case notAFeed
+
+        var feed: DiscoveredFeed? {
+            if case .verified(let feed) = self { return feed }
+            return nil
+        }
+    }
 
     private let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -63,7 +69,6 @@ final class FeedDiscovery: @unchecked Sendable {
     }()
 
     func discover(from input: String) async throws -> FeedDiscoveryResult {
-        lastVerificationSawRateLimit = false
         let normalizedURL = try normalizeInput(input)
 
         if let youtubeFeed = await discoverYouTubeFeed(from: normalizedURL) {
@@ -75,7 +80,7 @@ final class FeedDiscovery: @unchecked Sendable {
         let platformCandidates = platformFeedCandidates(for: normalizedURL)
         if !platformCandidates.isEmpty {
             let candidates = platformCandidates.map { DiscoveredFeed(title: $0.title, url: $0.url) }
-            let verified = await verifyFeeds(candidates, limit: 4)
+            let (verified, sawRateLimit) = await verifyFeeds(candidates, limit: 4)
             if !verified.isEmpty {
                 return FeedDiscoveryResult(siteURL: normalizedURL, feeds: verified)
             }
@@ -84,13 +89,13 @@ final class FeedDiscovery: @unchecked Sendable {
             // "feed exists, server busy" — accept it rather than failing the
             // add. Reddit in particular 429s bursts of unauthenticated hits;
             // the refresh pipeline's backoff handles it fine afterward.
-            if lastVerificationSawRateLimit {
+            if sawRateLimit {
                 return FeedDiscoveryResult(siteURL: normalizedURL, feeds: candidates)
             }
         }
 
         // First, check if the input URL itself is a valid feed
-        if let feed = await verifyFeed(url: normalizedURL) {
+        if case .verified(let feed) = await verifyFeed(url: normalizedURL) {
             return FeedDiscoveryResult(siteURL: normalizedURL, feeds: [feed])
         }
 
@@ -157,7 +162,7 @@ final class FeedDiscovery: @unchecked Sendable {
 
         // Verify discovered feeds actually work (in parallel, with limit)
         if !feeds.isEmpty {
-            feeds = await verifyFeeds(feeds, limit: 8)
+            feeds = await verifyFeeds(feeds, limit: 8).feeds
         }
 
         // No feed anywhere. Before failing, check whether the page itself
@@ -297,7 +302,7 @@ final class FeedDiscovery: @unchecked Sendable {
         return feedIndicators.contains { lower.contains($0) }
     }
 
-    private func verifyFeed(url: URL) async -> DiscoveredFeed? {
+    private func verifyFeed(url: URL) async -> VerificationOutcome {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue(BrowserUserAgent.desktop, forHTTPHeaderField: "User-Agent")
@@ -309,9 +314,9 @@ final class FeedDiscovery: @unchecked Sendable {
             guard let httpResponse = response as? HTTPURLResponse,
                   (200...299).contains(httpResponse.statusCode) else {
                 if let http = response as? HTTPURLResponse, http.statusCode == 429 {
-                    lastVerificationSawRateLimit = true
+                    return .rateLimited
                 }
-                return nil
+                return .notAFeed
             }
 
             // Check content type
@@ -334,19 +339,19 @@ final class FeedDiscovery: @unchecked Sendable {
             if isFeedContentType || isFeedContent {
                 // Extract title from feed if possible
                 let title = extractFeedTitle(from: data) ?? url.host ?? "Feed"
-                return DiscoveredFeed(title: title, url: url)
+                return .verified(DiscoveredFeed(title: title, url: url))
             }
         } catch {
             // URL doesn't work or isn't a feed
         }
 
-        return nil
+        return .notAFeed
     }
 
-    private func verifyFeeds(_ feeds: [DiscoveredFeed], limit: Int) async -> [DiscoveredFeed] {
+    private func verifyFeeds(_ feeds: [DiscoveredFeed], limit: Int) async -> (feeds: [DiscoveredFeed], sawRateLimit: Bool) {
         let feedsToCheck = Array(feeds.prefix(limit))
 
-        return await withTaskGroup(of: DiscoveredFeed?.self) { group in
+        return await withTaskGroup(of: VerificationOutcome.self) { group in
             for feed in feedsToCheck {
                 group.addTask {
                     await self.verifyFeed(url: feed.url)
@@ -354,12 +359,18 @@ final class FeedDiscovery: @unchecked Sendable {
             }
 
             var verified: [DiscoveredFeed] = []
+            var sawRateLimit = false
             for await result in group {
-                if let feed = result {
+                switch result {
+                case .verified(let feed):
                     verified.append(feed)
+                case .rateLimited:
+                    sawRateLimit = true
+                case .notAFeed:
+                    break
                 }
             }
-            return verified
+            return (verified, sawRateLimit)
         }
     }
 
@@ -420,14 +431,14 @@ final class FeedDiscovery: @unchecked Sendable {
         guard let feedURL = URL(string: "https://www.youtube.com/feeds/videos.xml?channel_id=\(channelID)") else {
             return nil
         }
-        return await verifyFeed(url: feedURL)
+        return await verifyFeed(url: feedURL).feed
     }
 
     private func verifyYouTubePlaylistFeed(playlistID: String) async -> DiscoveredFeed? {
         guard let feedURL = URL(string: "https://www.youtube.com/feeds/videos.xml?playlist_id=\(playlistID)") else {
             return nil
         }
-        return await verifyFeed(url: feedURL)
+        return await verifyFeed(url: feedURL).feed
     }
 
     private func firstMatch(in string: String, pattern: String) -> String? {
@@ -554,7 +565,7 @@ final class FeedDiscovery: @unchecked Sendable {
         return await withTaskGroup(of: DiscoveredFeed?.self) { group in
             for url in urls.prefix(20) { // Limit to avoid hammering servers
                 group.addTask {
-                    await self.verifyFeed(url: url)
+                    await self.verifyFeed(url: url).feed
                 }
             }
 

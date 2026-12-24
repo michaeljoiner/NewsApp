@@ -753,6 +753,57 @@ struct MainSplitView: View {
         }
     }
 
+    /// Down, up, space, page down, page up, end, home.
+    private static let readerScrollKeyCodes: Set<UInt16> = [125, 126, 49, 121, 116, 119, 115]
+
+    /// Lets the focused reader scroll itself. Returns nil when the event
+    /// should go through the pane navigation below.
+    ///
+    /// The reader pane used to be focused only logically: the window's first
+    /// responder stayed on the article list's table and this monitor turned
+    /// every arrow into a `.scrollReader` post, which the reader document web
+    /// view (the view most stories render in) never observed, so up/down did
+    /// nothing; page up/down and home/end fell through to the table and moved
+    /// the list. Now the reader view is first responder while its pane is
+    /// focused, and its scroll keys are left for it to handle natively.
+    private func routeReaderScrollKey(_ event: NSEvent) -> Bool? {
+        let window = event.window
+        let readerHasFocus = ReaderKeyboardFocus.isReaderScrollTarget(window?.firstResponder)
+
+        // A click into the story makes it first responder; follow it.
+        if readerHasFocus, paneFocus.pane != .reader {
+            paneFocus.move(to: .reader)
+        }
+
+        guard paneFocus.pane == .reader,
+              Self.readerScrollKeyCodes.contains(event.keyCode) else { return nil }
+        if readerHasFocus { return false }
+
+        // Focus slipped (the reader view was rebuilt for another story, or a
+        // click landed elsewhere). Hand it back, and if the reader took it,
+        // let AppKit deliver this key there.
+        ReaderKeyboardFocus.focusReader(in: window)
+        if ReaderKeyboardFocus.isReaderScrollTarget(window?.firstResponder) {
+            return false
+        }
+
+        // No focusable reader on screen (Preview mode's web page, which keeps
+        // its own keys): scroll it by notification.
+        let shift = event.modifierFlags.contains(.shift)
+        let (direction, unit): (Int, String) = switch event.keyCode {
+        case 126: (-1, "line")
+        case 49: (shift ? -1 : 1, "page")
+        case 121: (1, "page")
+        case 116: (-1, "page")
+        case 119: (1, "document")
+        case 115: (-1, "document")
+        default: (1, "line")
+        }
+        NotificationCenter.default.post(name: .scrollReader, object: nil,
+                                        userInfo: ["direction": direction, "unit": unit])
+        return true
+    }
+
     private func handleKeyboardEvent(_ event: NSEvent) -> Bool {
         if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             return false
@@ -916,6 +967,10 @@ struct MainSplitView: View {
         }
 
         guard isMainView else { return false }
+
+        if let consumed = routeReaderScrollKey(event) {
+            return consumed
+        }
 
         switch event.keyCode {
         case 48: // tab
@@ -1165,6 +1220,22 @@ struct MainSplitView: View {
                     if !isVisible, paneFocus.pane == .sidebar {
                         paneFocus.pane = .articleList
                         ensureArticleSelected()
+                    }
+                }
+                .onChange(of: paneFocus.pane) { oldPane, newPane in
+                    // Move real AppKit focus with the logical pane: the reader
+                    // takes first responder so it gets arrow, space and page
+                    // keys; leaving it returns focus to the article list with
+                    // its selection untouched.
+                    if newPane == .reader {
+                        // Next runloop: moving right can also reveal the reader
+                        // pane, which isn't in the window until this update
+                        // has been laid out.
+                        DispatchQueue.main.async {
+                            ReaderKeyboardFocus.focusReader(in: hostWindow)
+                        }
+                    } else if oldPane == .reader {
+                        ReaderKeyboardFocus.releaseReader(in: hostWindow)
                     }
                 }
                 .onChange(of: showingNewspaper) { _, isShowing in

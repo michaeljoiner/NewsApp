@@ -86,7 +86,7 @@ struct ReaderDocumentWebView: NSViewRepresentable {
         if let rules = ContentBlockerStore.shared.ruleList {
             configuration.userContentController.add(rules)
         }
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = ReaderDocumentWKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         // Longstanding private WebKit key for a transparent web view;
@@ -103,6 +103,7 @@ struct ReaderDocumentWebView: NSViewRepresentable {
         context.coordinator.onRetry = onRetry
         context.coordinator.onOpenOriginal = onOpenOriginal
         context.coordinator.observeScroll(in: webView)
+        context.coordinator.observeKeyboard()
         context.coordinator.render(articleID: articleID, header: header, body: body, theme: theme)
         return webView
     }
@@ -116,6 +117,7 @@ struct ReaderDocumentWebView: NSViewRepresentable {
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
         coordinator.stopObserving()
+        coordinator.stopObservingKeyboard()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.stopLoading()
@@ -219,6 +221,46 @@ struct ReaderDocumentWebView: NSViewRepresentable {
             scrollObserver = nil
         }
 
+        // MARK: Keyboard (focus handoff and scroll requests)
+
+        private var keyboardObservers: [NSObjectProtocol] = []
+
+        /// Takes first responder when keyboard focus moves into the reader
+        /// pane, so WebKit's own arrow, space, page and home/end scrolling
+        /// applies; and scrolls for `.scrollReader` (j/k, the expanded
+        /// reader, and keys that arrive while something else has focus).
+        func observeKeyboard() {
+            stopObservingKeyboard()
+            let center = NotificationCenter.default
+            keyboardObservers.append(center.addObserver(
+                forName: .focusReaderPane, object: nil, queue: .main
+            ) { [weak self] note in
+                let window = note.object as? NSWindow
+                MainActor.assumeIsolated {
+                    guard let webView = self?.webView else { return }
+                    ReaderKeyboardFocus.takeFocus(webView, requestedFor: window)
+                }
+            })
+            keyboardObservers.append(center.addObserver(
+                forName: .scrollReader, object: nil, queue: .main
+            ) { [weak self] note in
+                let direction = (note.userInfo?["direction"] as? Int) ?? 1
+                let unit = ReaderScrollUnit(userInfo: note.userInfo)
+                MainActor.assumeIsolated {
+                    guard let webView = self?.webView, webView.window != nil,
+                          !webView.isHiddenOrHasHiddenAncestor else { return }
+                    // Page scripts are off, but evaluateJavaScript still runs.
+                    let distance = unit.javaScriptDistance(direction: direction)
+                    webView.evaluateJavaScript("window.scrollBy({top: \(distance), behavior: 'smooth'})")
+                }
+            })
+        }
+
+        func stopObservingKeyboard() {
+            keyboardObservers.forEach { NotificationCenter.default.removeObserver($0) }
+            keyboardObservers.removeAll()
+        }
+
         private static func findScrollView(in view: NSView) -> NSScrollView? {
             if let scrollView = view.enclosingScrollView { return scrollView }
             for subview in view.subviews {
@@ -304,3 +346,8 @@ struct ReaderDocumentWebView: NSViewRepresentable {
         }
     }
 }
+
+/// The reader document's web view. A marker type, so keyboard routing can tell
+/// the story (no inputs; scroll keys belong to it, app shortcuts still apply)
+/// from Preview mode's arbitrary web pages.
+final class ReaderDocumentWKWebView: WKWebView, ReaderKeyboardScrollTarget {}

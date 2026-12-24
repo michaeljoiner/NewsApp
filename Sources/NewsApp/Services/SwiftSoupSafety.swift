@@ -33,8 +33,13 @@ enum SwiftSoupSafety {
     }
 
     static func withParsedBodyFragment<T>(_ html: String, _ body: @escaping (Document) throws -> T) -> T? {
-        runOnLargeStack {
-            guard let document = try? SwiftSoup.parseBodyFragment(html) else { return nil }
+        var input = html
+        if input.utf8.count > maxParseBytes {
+            input = String(decoding: Array(input.utf8.prefix(maxParseBytes)), as: UTF8.self)
+        }
+        let source = input
+        return runOnLargeStack {
+            guard let document = try? SwiftSoup.parseBodyFragment(source) else { return nil }
             defer { dismantle(document) }
             return try? body(document)
         }

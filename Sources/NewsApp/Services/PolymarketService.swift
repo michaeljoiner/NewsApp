@@ -111,7 +111,14 @@ final class PolymarketService: @unchecked Sendable {
 
     /// Fetch current price for a token
     func fetchCurrentPrice(tokenID: String) async throws -> Double {
-        let url = URL(string: "\(clobBaseURL)/price?token_id=\(tokenID)&side=buy")!
+        var components = URLComponents(string: "\(clobBaseURL)/price")
+        components?.queryItems = [
+            URLQueryItem(name: "token_id", value: tokenID),
+            URLQueryItem(name: "side", value: "buy")
+        ]
+        guard let url = components?.url else {
+            throw PolymarketServiceError.invalidConfig
+        }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
 
@@ -130,7 +137,13 @@ final class PolymarketService: @unchecked Sendable {
 
     /// Fetch midpoint price for a token
     func fetchMidpoint(tokenID: String) async throws -> Double {
-        let url = URL(string: "\(clobBaseURL)/midpoint?token_id=\(tokenID)")!
+        var components = URLComponents(string: "\(clobBaseURL)/midpoint")
+        components?.queryItems = [
+            URLQueryItem(name: "token_id", value: tokenID)
+        ]
+        guard let url = components?.url else {
+            throw PolymarketServiceError.invalidConfig
+        }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
 
@@ -149,7 +162,15 @@ final class PolymarketService: @unchecked Sendable {
 
     /// Fetch price history for sparklines
     func fetchPriceHistory(tokenID: String, interval: PriceHistoryInterval = .oneWeek) async throws -> [PricePoint] {
-        let url = URL(string: "\(clobBaseURL)/prices-history?market=\(tokenID)&interval=\(interval.rawValue)&fidelity=60")!
+        var components = URLComponents(string: "\(clobBaseURL)/prices-history")
+        components?.queryItems = [
+            URLQueryItem(name: "market", value: tokenID),
+            URLQueryItem(name: "interval", value: interval.rawValue),
+            URLQueryItem(name: "fidelity", value: "60")
+        ]
+        guard let url = components?.url else {
+            throw PolymarketServiceError.invalidConfig
+        }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
 
@@ -176,7 +197,13 @@ final class PolymarketService: @unchecked Sendable {
 
     /// Fetch enhanced event data with all markets expanded
     func fetchEventDetails(slug: String) async throws -> PolymarketEvent {
-        let url = URL(string: "\(gammaBaseURL)/events?slug=\(slug)")!
+        var components = URLComponents(string: "\(gammaBaseURL)/events")
+        components?.queryItems = [
+            URLQueryItem(name: "slug", value: slug)
+        ]
+        guard let url = components?.url else {
+            throw PolymarketServiceError.invalidConfig
+        }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
 
@@ -339,8 +366,12 @@ final class PolymarketService: @unchecked Sendable {
         }
     }
 
+    private static let dateFormatterLock = NSLock()
+
     private func parseDate(_ value: String?) -> Date? {
         guard let value = value else { return nil }
+        Self.dateFormatterLock.lock()
+        defer { Self.dateFormatterLock.unlock() }
         return PolymarketService.iso8601Formatter.date(from: value)
             ?? PolymarketService.iso8601FractionalFormatter.date(from: value)
     }

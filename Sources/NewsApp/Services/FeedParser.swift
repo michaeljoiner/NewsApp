@@ -365,10 +365,17 @@ final class FeedXMLParserDelegate: NSObject, XMLParserDelegate {
         markupStack[markupStack.count - 1] += Self.xmlEscaped(text)
     }
 
+    /// Elements whose accumulated text is never read. Their children's text
+    /// is not bubbled into them, so a channel doesn't end up holding (and
+    /// trimming) a copy of the whole feed's text.
+    private static let containerElements: Set<String> = ["rss", "channel", "feed", "item", "entry", "rdf:rdf"]
+
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
         let name = normalizedName(elementName, namespaceURI: namespaceURI, qualifiedName: qName)
         let depth = elementStack.count
-        let text = (textStack.last ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = Self.containerElements.contains(name)
+            ? ""
+            : (textStack.last ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let hadChildren = elementHasChildStack.last ?? false
 
         if isInItem || isInEntry {
@@ -629,7 +636,9 @@ final class FeedXMLParserDelegate: NSObject, XMLParserDelegate {
         _ = attributesStack.popLast()
         _ = baseStack.popLast()
         _ = elementHasChildStack.popLast()
-        if !textStack.isEmpty { textStack[textStack.count - 1] += rawText }
+        if !textStack.isEmpty, let parent = elementStack.last, !Self.containerElements.contains(parent) {
+            textStack[textStack.count - 1] += rawText
+        }
         if !markupStack.isEmpty {
             let closing = ["img", "br", "hr", "source", "wbr", "input", "meta", "link"].contains(tag) ? "" : "</\(tag)>"
             markupStack[markupStack.count - 1] += "<\(tag)\(serializedAttributes)>\(markup)\(closing)"
@@ -639,6 +648,11 @@ final class FeedXMLParserDelegate: NSObject, XMLParserDelegate {
 }
 
 final class FeedDateParser {
+    /// One FeedParser (and so one FeedDateParser) serves every concurrent
+    /// refresh task; DateFormatter use and the lazy regional table below
+    /// are serialized here.
+    private let lock = NSLock()
+
     private static func formatter(_ format: String) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -737,6 +751,9 @@ final class FeedDateParser {
 
     func parse(_ value: String) -> Date? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         if let date = parseRegionalAbbreviation(trimmed) { return date }
         guard let first = trimmed.utf8.first else { return nil }
         // Dispatch on shape so the common case hits its formatter first:

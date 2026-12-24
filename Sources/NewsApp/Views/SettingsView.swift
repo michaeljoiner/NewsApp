@@ -321,26 +321,45 @@ struct SettingsView: View {
             // Apply the preset at the moment of choice rather than via an
             // onChange on this window, which only ran while Settings was open
             // and re-applied the preset after a Look had already set it.
-            Picker("Preset", selection: Binding(
-                get: { settings.typographyPreset },
-                set: { settings.applyPreset($0) }
-            )) {
-                ForEach(TypographyPreset.allCases) { preset in
-                    TypographyPresetRow(preset: preset)
-                        .tag(preset)
-                }
+            //
+            // Native pop-up buttons rather than menu Pickers: a SwiftUI menu
+            // Picker draws every row in the system font, while these menus
+            // show each preset and family in its own face.
+            LabeledContent("Preset") {
+                PreviewPopUpButton(
+                    accessibilityLabel: "Typography Preset",
+                    selection: Binding(
+                        get: { settings.typographyPreset },
+                        set: { settings.applyPreset($0) }
+                    ),
+                    values: TypographyPreset.allCases,
+                    // Presets keep the user's sizes, so each row reports the
+                    // sizes text is drawn at now (stored size times scale).
+                    refreshKey: [settings.scaled(settings.readerFontSize),
+                                 settings.scaled(settings.articleTitleSize)],
+                    option: { preset in
+                        preset.previewOption(
+                            readerSize: settings.scaled(settings.readerFontSize),
+                            listSize: settings.scaled(settings.articleTitleSize)
+                        )
+                    }
+                )
             }
-            Picker("Reader Font", selection: $settings.readerFontFamily) {
-                ForEach(ReaderFontFamily.allCases) { family in
-                    FontFamilyRow(family: family, sample: "Article text Aa Bb Cc")
-                        .tag(family)
-                }
+            LabeledContent("Reader Font") {
+                PreviewPopUpButton(
+                    accessibilityLabel: "Reader Font",
+                    selection: $settings.readerFontFamily,
+                    values: ReaderFontFamily.allCases,
+                    option: { $0.previewOption }
+                )
             }
-            Picker("List Font", selection: $settings.listFontFamily) {
-                ForEach(ReaderFontFamily.allCases) { family in
-                    FontFamilyRow(family: family, sample: "Headlines Aa Bb Cc")
-                        .tag(family)
-                }
+            LabeledContent("List Font") {
+                PreviewPopUpButton(
+                    accessibilityLabel: "List Font",
+                    selection: $settings.listFontFamily,
+                    values: ReaderFontFamily.allCases,
+                    option: { $0.previewOption }
+                )
             }
             labeledSlider(
                 "Type Scale",
@@ -358,21 +377,25 @@ struct SettingsView: View {
             )
         }
 
-        // Article list layout — short, mutually-exclusive choices read best as
-        // segmented controls right in the open.
+        // Article list layout: short either/or choices read best as segmented
+        // controls in the open, each segment with a picture of the layout.
         Section("Article List") {
-            Picker("Style", selection: $settings.articleListStyle) {
-                ForEach(ArticleListStyle.allCases) { style in
-                    Text(style.label).tag(style)
-                }
+            LabeledContent("Style") {
+                PreviewSegmentedControl(
+                    accessibilityLabel: "Article List Style",
+                    selection: $settings.articleListStyle,
+                    values: ArticleListStyle.allCases,
+                    option: { $0.previewOption }
+                )
             }
-            .pickerStyle(.segmented)
-            Picker("Density", selection: $settings.listDensity) {
-                ForEach(ListDensity.allCases) { density in
-                    Text(density.label).tag(density)
-                }
+            LabeledContent("Density") {
+                PreviewSegmentedControl(
+                    accessibilityLabel: "List Density",
+                    selection: $settings.listDensity,
+                    values: ListDensity.allCases,
+                    option: { $0.previewOption }
+                )
             }
-            .pickerStyle(.segmented)
         }
 
         Section("Liquid Glass") {
@@ -901,25 +924,6 @@ private struct LookCard: View {
     }
 }
 
-/// Menu row for the typography preset picker: name in the preset's own
-/// headline face with the tagline underneath, trailing-aligned so the
-/// collapsed picker sits flush against the control's right edge.
-private struct TypographyPresetRow: View {
-    let preset: TypographyPreset
-
-    var body: some View {
-        let preview = PresetPreview(preset: preset)
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(preset.label)
-                .font(preview.headlineFont)
-            Text(preset.tagline)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 2)
-    }
-}
-
 private struct PresetPreview {
     let headlineFont: Font
     let bodyFont: Font
@@ -959,25 +963,6 @@ private struct PresetPreview {
             headlineFont = SettingsStore.terminalFont(size: 13, weight: .semibold)
             bodyFont = SettingsStore.terminalFont(size: 11)
         }
-    }
-}
-
-private struct FontFamilyRow: View {
-    let family: ReaderFontFamily
-    let sample: String
-
-    var body: some View {
-        // Trailing-aligned: the collapsed Picker shows this row pushed against
-        // the control's right edge, where a leading alignment leaves the short
-        // font name floating with a ragged gap after it.
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(family.label)
-                .font(.headline)
-            Text(sample)
-                .font(SettingsStore.previewFont(family: family, size: 12))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 4)
     }
 }
 

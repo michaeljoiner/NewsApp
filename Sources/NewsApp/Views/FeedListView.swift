@@ -1423,23 +1423,22 @@ private struct AccountSectionHeader: View {
                 onToggleCollapse()
             }
 
-            // Service name only — the credential lives in the hover help and
-            // in Manage Sources.
-            Text(account.sidebarDisplayName)
-                .font(settings.listFont(size: settings.feedTitleSize + 1, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(account.label)
-
-            statusView
-
-            Spacer(minLength: 4)
-            SidebarCountBadge(
+            SidebarBadgedContent(
                 count: unreadCount,
                 isSelected: isSelected,
                 selectedBackground: Color.accentColor.opacity(0.3)
-            )
+            ) {
+                // Service name only — the credential lives in the hover help and
+                // in Manage Sources.
+                Text(account.sidebarDisplayName)
+                    .font(settings.listFont(size: settings.feedTitleSize + 1, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(account.label)
+
+                statusView
+            }
         }
         // Whitespace, not rules, separates account groups from the rows above.
         .padding(.top, 14)
@@ -1522,15 +1521,17 @@ struct CategoryHeader: View, Equatable {
                 onToggleCollapse()
             }
 
-            Text(category)
-                .font(settings.listFont(size: settings.feedTitleSize, weight: .semibold))
-                .foregroundStyle(SidebarRowColors.title(for: colorScheme))
-            Spacer(minLength: 4)
-            SidebarCountBadge(
+            SidebarBadgedContent(
                 count: count,
                 isSelected: isSelected,
                 selectedBackground: Color.accentColor.opacity(0.3)
-            )
+            ) {
+                Text(category)
+                    .font(settings.listFont(size: settings.feedTitleSize, weight: .semibold))
+                    .foregroundStyle(SidebarRowColors.title(for: colorScheme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1562,13 +1563,13 @@ struct FeedRow: View, Equatable {
         let titleColor = SidebarRowColors.title(for: colorScheme)
         HStack(spacing: 8) {
             FeedIconView(iconURL: feed.iconURL, siteURL: feed.siteURL ?? feed.feedURL, fallbackText: feed.name)
-            Text(feed.name)
-                .font(settings.listFont(size: settings.feedTitleSize, weight: .medium))
-                .foregroundStyle(titleColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 4)
-            SidebarCountBadge(count: unreadCount)
+            SidebarBadgedContent(count: unreadCount) {
+                Text(feed.name)
+                    .font(settings.listFont(size: settings.feedTitleSize, weight: .medium))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
         .opacity(feed.isEnabled ? 1 : 0.5)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1638,19 +1639,19 @@ struct TopicRow: View {
         let count = feedStore.badgeCount(for: .topic(topic.id), mode: settings.badgeCountMode)
         HStack(spacing: 8) {
             TopicIconView(topic: topic)
-            Text(topic.name)
-                .font(settings.listFont(size: settings.feedTitleSize, weight: .semibold))
-                .foregroundStyle(SidebarRowColors.title(for: colorScheme))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if topic.notificationsEnabled {
-                Image(systemName: "bell.fill")
-                    .font(.system(size: settings.scaled(8)))
-                    .foregroundStyle(.secondary)
-                    .help("Notifications on")
+            SidebarBadgedContent(count: count) {
+                Text(topic.name)
+                    .font(settings.listFont(size: settings.feedTitleSize, weight: .semibold))
+                    .foregroundStyle(SidebarRowColors.title(for: colorScheme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if topic.notificationsEnabled {
+                    Image(systemName: "bell.fill")
+                        .font(.system(size: settings.scaled(8)))
+                        .foregroundStyle(.secondary)
+                        .help("Notifications on")
+                }
             }
-            Spacer(minLength: 4)
-            SidebarCountBadge(count: count)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .help(topic.keywords.joined(separator: ", "))
@@ -1686,13 +1687,13 @@ struct ListEntryRow: View {
             } else {
                 ListIconView(name: title, iconSystemName: iconSystemName, iconURL: iconURL)
             }
-            Text(title)
-                .font(settings.listFont(size: settings.feedTitleSize, weight: .semibold))
-                .foregroundStyle(titleColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 4)
-            SidebarCountBadge(count: count, semanticLabel: semanticBadgeLabel)
+            SidebarBadgedContent(count: count, semanticLabel: semanticBadgeLabel) {
+                Text(title)
+                    .font(settings.listFont(size: settings.feedTitleSize, weight: .semibold))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .help(title)
@@ -1715,13 +1716,46 @@ struct ListEntryRow: View {
 }
 
 private enum SidebarRowMetrics {
-    /// Minimum reserved width for the badge column so small counts still align
-    /// their trailing edges. Kept tight so a source name isn't truncated to
-    /// reserve room for a badge far wider than its actual count — the 4pt
-    /// spacer before the badge is the real name-to-badge margin. Wider numbers
-    /// (comma-formatted thousands) expand the capsule leftward via `minWidth`,
-    /// keeping the trailing edge aligned.
-    static let badgeColumnMinWidth: CGFloat = 30
+    /// Space between a row's name and its count. The badge is only as wide as its
+    /// numerals, so this is the layout gap before the name truncates. A truncated
+    /// name can show a little more, since the ellipsis replaces whole characters;
+    /// `allowsTightening` keeps that slack small.
+    static let badgeGap: CGFloat = 4
+}
+
+/// A row's leading content followed by its count badge. The content takes every point
+/// the count doesn't, so a long name truncates `badgeGap` short of the numerals, and the
+/// counts of all rows share the trailing edge (a right-aligned column). With no count
+/// showing, the content runs to the row's edge.
+///
+/// Replaces `Spacer(minLength: 4)` + a 30pt min-width badge box: the box padded short
+/// counts on the left and the row's 8pt spacing applied on both sides of the spacer,
+/// so a name like "Music News" truncated 30-40pt before a "10".
+private struct SidebarBadgedContent<Content: View>: View {
+    @EnvironmentObject private var settings: SettingsStore
+    let count: Int
+    var isSelected: Bool = false
+    var selectedBackground: Color? = nil
+    var semanticLabel: String? = nil
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: settings.scaled(SidebarRowMetrics.badgeGap)) {
+            HStack(spacing: 8) { content }
+                // Squeeze letter spacing slightly before truncating, so the cut
+                // lands as close to the count as the glyphs allow.
+                .allowsTightening(true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if count > 0 {
+                SidebarCountBadge(
+                    count: count,
+                    isSelected: isSelected,
+                    selectedBackground: selectedBackground,
+                    semanticLabel: semanticLabel
+                )
+            }
+        }
+    }
 }
 
 private struct SidebarCountBadge: View {
@@ -1769,7 +1803,6 @@ private struct SidebarCountBadge: View {
             .monospacedDigit()
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .frame(minWidth: settings.scaled(SidebarRowMetrics.badgeColumnMinWidth), alignment: .trailing)
             .help(tooltipText)
     }
 }
@@ -1810,12 +1843,13 @@ struct MediaSectionRow: View {
                 .font(.system(size: settings.scaled(15)))
                 .foregroundStyle(Color.accentColor)
                 .frame(width: settings.scaled(28), height: settings.scaled(28))
-            Text(title)
-                .font(settings.listFont(size: settings.feedTitleSize, weight: .semibold))
-                .foregroundStyle(titleColor)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            SidebarCountBadge(count: count)
+            SidebarBadgedContent(count: count) {
+                Text(title)
+                    .font(settings.listFont(size: settings.feedTitleSize, weight: .semibold))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1909,15 +1943,17 @@ struct MediaCategoryHeader: View {
                 .font(.system(size: settings.scaled(12)))
                 .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                 .frame(width: settings.scaled(20))
-            Text(title)
-                .font(settings.listFont(size: settings.feedTitleSize - 1, weight: .semibold))
-                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-            Spacer(minLength: 4)
-            SidebarCountBadge(
+            SidebarBadgedContent(
                 count: count,
                 isSelected: isSelected,
                 selectedBackground: Color.accentColor.opacity(0.3)
-            )
+            ) {
+                Text(title)
+                    .font(settings.listFont(size: settings.feedTitleSize - 1, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1939,12 +1975,13 @@ struct MediaCategoryRow: View {
                 .font(.system(size: settings.scaled(14)))
                 .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                 .frame(width: settings.scaled(28), height: settings.scaled(28))
-            Text(title)
-                .font(settings.listFont(size: settings.feedTitleSize, weight: .medium))
-                .foregroundStyle(isSelected ? Color.accentColor : titleColor)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            SidebarCountBadge(count: count)
+            SidebarBadgedContent(count: count) {
+                Text(title)
+                    .font(settings.listFont(size: settings.feedTitleSize, weight: .medium))
+                    .foregroundStyle(isSelected ? Color.accentColor : titleColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

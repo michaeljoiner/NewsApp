@@ -11,7 +11,12 @@ extension Notification.Name {
     static let markAllAsRead = Notification.Name("markAllAsRead")
     static let increaseFontSize = Notification.Name("increaseFontSize")
     static let decreaseFontSize = Notification.Name("decreaseFontSize")
+    /// Scroll the visible reader. userInfo: direction ±1, optional unit
+    /// "page" (most of a screen) or "document" (to the top or bottom).
     static let scrollReader = Notification.Name("scrollReader")
+    /// Ask the visible reader to become first responder so it handles arrows,
+    /// space and page keys itself (object: the window, or nil).
+    static let focusReaderPane = Notification.Name("focusReaderPane")
     /// Keyboard scrolling for the Newspaper overlay, posted by the main key
     /// monitor (userInfo: direction ±1, optional unit "page").
     static let scrollNewspaper = Notification.Name("scrollNewspaper")
